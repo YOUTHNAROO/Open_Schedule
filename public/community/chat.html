@@ -122,8 +122,15 @@
         <div class="msg ${mine ? 'me' : 'them'}${m.deleted ? ' deleted' : ''}">${textHtml}${edited}</div>${meta}
       </div>`;
     }).join('');
+    // 사용자가 이전 대화를 읽으려 위로 올려둔 상태면 맨 아래로 끌어내리지 않는다.
+    // (렌더는 새 메시지뿐 아니라 30초 카운트다운 틱에서도 1초마다 일어난다)
+    const wasNearBottom = body.scrollHeight - body.scrollTop - body.clientHeight <= 80;
+    const prevTop = body.scrollTop;
+
     body.innerHTML = head + rows;
-    body.scrollTop = body.scrollHeight;
+
+    if (wasNearBottom) body.scrollTop = body.scrollHeight;
+    else body.scrollTop = prevTop; // 읽던 위치 유지
     // 30초 카운트다운/만료 처리용 1초 틱
     if (!tickTimer) tickTimer = setInterval(tick, 1000);
   }

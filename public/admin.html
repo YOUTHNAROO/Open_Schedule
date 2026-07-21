@@ -2530,7 +2530,7 @@
   <!-- ===== LOGIN MODAL ===== -->
   <div id="login-modal"
     class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
       <div class="bg-gradient-to-br from-slate-800 to-slate-900 p-6 text-white">
         <div class="flex items-center gap-3">
           <div class="bg-teal-500/20 p-2 rounded-xl border border-teal-500/30"><i data-lucide="shield"
@@ -2680,8 +2680,8 @@
 
   <!-- ===== TEAM MODAL ===== -->
   <div id="team-modal"
-    class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200">
+    class="hidden fixed inset-0 z-50 flex items-start justify-center p-4 overflow-y-auto overscroll-contain bg-black/50 backdrop-blur-sm">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 my-auto">
       <div class="flex items-center justify-between p-5 border-b border-slate-100">
         <div class="flex items-center gap-3">
           <div class="bg-indigo-100 text-indigo-600 p-2 rounded-xl"><i data-lucide="flag" class="w-4 h-4"></i></div>
@@ -2852,7 +2852,7 @@
 
   <!-- CONTRIBUTOR MODAL -->
   <div id="contributor-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-hidden">
+    <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
       <div class="flex items-center justify-between p-5 border-b border-slate-100">
         <h2 id="contrib-modal-title" class="font-bold text-slate-800">기여자 추가</h2>
         <button id="close-contrib-modal" class="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100"><i data-lucide="x" class="w-5 h-5"></i></button>
@@ -2892,7 +2892,7 @@
   <!-- CONFIRM MODAL -->
   <div id="confirm-modal" class="hidden fixed inset-0 z-[999] flex items-center justify-center p-4">
     <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" id="confirm-modal-backdrop"></div>
-    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-xs border border-slate-100 overflow-hidden">
+    <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-xs border border-slate-100 overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
       <div id="confirm-modal-header" class="h-1.5 w-full bg-amber-400"></div>
       <div class="p-6">
         <div class="flex items-start gap-3 mb-4">

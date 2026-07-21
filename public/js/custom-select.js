@@ -18,7 +18,7 @@
 .cs-btn .cs-chev{flex:0 0 auto;color:#64748b;transition:transform .15s}
 .cs-btn.cs-active .cs-chev{transform:rotate(180deg)}
 .cs-btn:disabled{opacity:.55;cursor:not-allowed}
-.cs-panel{position:fixed;z-index:99999;background:#fff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 34px rgba(15,23,42,.18);padding:5px;max-height:248px;overflow-y:auto;opacity:0;transform:translateY(-4px);transition:opacity .12s,transform .12s;pointer-events:none}
+.cs-panel{position:fixed;z-index:99999;background:#fff;border:1px solid #e2e8f0;border-radius:12px;box-shadow:0 12px 34px rgba(15,23,42,.18);padding:5px;max-height:248px;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;opacity:0;transform:translateY(-4px);transition:opacity .12s,transform .12s;pointer-events:none}
 .cs-panel.cs-open{opacity:1;transform:translateY(0);pointer-events:auto}
 .cs-opt{padding:9px 12px;font-size:14px;border-radius:8px;cursor:pointer;color:#1e293b;white-space:nowrap;display:flex;align-items:center;gap:7px}
 .cs-opt:hover{background:#f1f5f9}
@@ -30,6 +30,7 @@
 
   const CHEV = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="cs-chev"><polyline points="6 9 12 15 18 9"/></svg>';
   let closeOpen = null; // 현재 열린 패널 닫기 함수
+  let openPanel = null; // 현재 열린 패널 element (내부 스크롤 판별용)
   const esc = s => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   function enhance(sel) {
@@ -69,12 +70,22 @@
     }
     function position() {
       const r = btn.getBoundingClientRect();
+      const GAP = 4, EDGE = 8, CAP = 248;
       panel.style.minWidth = r.width + 'px';
       panel.style.maxWidth = Math.max(r.width, 280) + 'px';
-      panel.style.left = Math.max(8, Math.min(r.left, window.innerWidth - r.width - 8)) + 'px';
-      const below = window.innerHeight - r.bottom;
-      if (below < 250 && r.top > below) { panel.style.top = 'auto'; panel.style.bottom = (window.innerHeight - r.top + 4) + 'px'; }
-      else { panel.style.bottom = 'auto'; panel.style.top = (r.bottom + 4) + 'px'; }
+
+      // 위/아래 실제 가용 공간에 맞춰 높이를 제한한다.
+      // (고정 248px로 두면 낮은 화면에서 패널이 뷰포트 밖으로 나가 그 옵션에 영영 못 닿음)
+      const spaceBelow = window.innerHeight - r.bottom - GAP - EDGE;
+      const spaceAbove = r.top - GAP - EDGE;
+      const up = spaceBelow < Math.min(CAP, spaceAbove) && spaceAbove > spaceBelow;
+      panel.style.maxHeight = Math.max(120, Math.min(CAP, up ? spaceAbove : spaceBelow)) + 'px';
+      if (up) { panel.style.top = 'auto'; panel.style.bottom = (window.innerHeight - r.top + GAP) + 'px'; }
+      else { panel.style.bottom = 'auto'; panel.style.top = (r.bottom + GAP) + 'px'; }
+
+      // 좌우는 버튼 폭이 아니라 패널의 실제 폭으로 클램프해야 오른쪽이 안 잘린다
+      const pw = panel.offsetWidth || r.width;
+      panel.style.left = Math.max(EDGE, Math.min(r.left, window.innerWidth - pw - EDGE)) + 'px';
     }
     function open() {
       if (sel.disabled) return;
@@ -82,13 +93,16 @@
       buildPanel(); document.body.appendChild(panel); position();
       requestAnimationFrame(() => panel.classList.add('cs-open'));
       btn.classList.add('cs-active');
-      closeOpen = close;
-      const s = panel.querySelector('.cs-sel'); if (s) s.scrollIntoView({ block: 'nearest' });
+      closeOpen = close; openPanel = panel;
+      // scrollIntoView는 페이지(조상)까지 스크롤시켜 위 scroll 핸들러가 패널을 즉시 닫아버린다.
+      // 패널 내부만 스크롤하도록 scrollTop을 직접 계산한다.
+      const s = panel.querySelector('.cs-sel');
+      if (s) panel.scrollTop = Math.max(0, s.offsetTop - (panel.clientHeight - s.offsetHeight) / 2);
     }
     function close() {
       panel.classList.remove('cs-open'); btn.classList.remove('cs-active');
       if (panel.parentNode) panel.parentNode.removeChild(panel);
-      if (closeOpen === close) closeOpen = null;
+      if (closeOpen === close) { closeOpen = null; openPanel = null; }
     }
     btn.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); (panel.classList.contains('cs-open') ? close : open)(); });
     panel.addEventListener('click', e => {
@@ -113,7 +127,14 @@
   // 바깥 클릭/스크롤/리사이즈/ESC 시 닫기
   document.addEventListener('click', () => { if (closeOpen) closeOpen(); });
   window.addEventListener('resize', () => { if (closeOpen) closeOpen(); });
-  document.addEventListener('scroll', () => { if (closeOpen) closeOpen(); }, true);
+  // 페이지가 스크롤되면 닫는다(패널이 position:fixed라 따라가지 않으므로).
+  // 단, 패널 "내부" 스크롤은 닫지 않는다 — 옵션 목록을 스크롤할 수 있어야 함.
+  document.addEventListener('scroll', e => {
+    if (!closeOpen) return;
+    const t = e.target;
+    if (openPanel && t && t.nodeType === 1 && (t === openPanel || openPanel.contains(t))) return;
+    closeOpen();
+  }, true);
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && closeOpen) closeOpen(); });
 
   function init() {
