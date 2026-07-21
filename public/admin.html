@@ -273,10 +273,17 @@
     }
 
     // ========== LOGGING ==========
+    // 로그는 Supabase 단일 저장소. (사용자 앱 js/logging.js 와 같은 컬럼 계약)
     async function addLoginLog(userId, username, action, displayName = '') {
-      if (!db) return;
       try {
-        await addDoc(collection(db, 'login_logs'), { userId: userId || null, username, displayName, action, ip: clientIP, userAgent: navigator.userAgent.slice(0, 200), timestamp: serverTimestamp() });
+        await dbInsert('login_logs', {
+          user_id: userId || null,
+          username,
+          display_name: displayName,
+          action,
+          ip: clientIP,
+          user_agent: navigator.userAgent.slice(0, 200),
+        });
       } catch (e) {
         console.error('로그인 로그 기록 실패:', e);
       }
@@ -284,9 +291,15 @@
 
     async function addActivityLog(action, target, before = null, after = null) {
       if (!currentUser) return;
-      const d = { userId: currentUser.id, username: currentUser.username, displayName: currentUser.displayName, userRole: currentUser.role, action, target, before, after };
       try {
-        await addDoc(collection(db, 'activity_logs'), { ...d, timestamp: serverTimestamp() });
+        await dbInsert('activity_logs', {
+          log_type: action,
+          action: target,
+          user_id: currentUser.id,
+          user_name: currentUser.username,
+          ip: clientIP,
+          data: { displayName: currentUser.displayName, userRole: currentUser.role, before, after },
+        });
       } catch (e) {
         console.error('활동 로그 기록 실패:', e);
       }
@@ -357,17 +370,31 @@
     // 로그 검색을 위해 전체 로그를 한 번에 로드(최대 LOG_MAX)하고 캐시. 검색/페이지는 캐시 위에서 처리.
     const LOG_MAX = 3000;
     let _loginLogsCache = null, _activityLogsCache = null;
+    // Supabase 에서 읽고, 렌더/검색 코드가 기대하는 형태(camelCase)로 정규화한다.
     async function loadLoginLogs(force = false) {
       if (_loginLogsCache && !force) return _loginLogsCache;
-      const s = await getDocs(query(collection(db, 'login_logs'), orderBy('timestamp', 'desc'), limit(LOG_MAX)));
-      _loginLogsCache = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      const rows = await dbGetMany('login_logs', {}, { orderBy: 'created_at', asc: false, limit: LOG_MAX });
+      _loginLogsCache = rows.map(r => ({
+        id: r.id, userId: r.user_id, username: r.username, displayName: r.display_name || '',
+        action: r.action, ip: r.ip, userAgent: r.user_agent, timestamp: r.created_at,
+      }));
       return _loginLogsCache;
     }
     async function loadActivityLogs(force = false) {
       if (_activityLogsCache && !force) return _activityLogsCache;
-      const s = await getDocs(query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(LOG_MAX)));
-      _activityLogsCache = s.docs.map(d => ({ id: d.id, ...d.data() }));
+      const rows = await dbGetMany('activity_logs', {}, { orderBy: 'created_at', asc: false, limit: LOG_MAX });
+      _activityLogsCache = rows.map(mapActivityRow);
       return _activityLogsCache;
+    }
+    // 주의: logging.js 계약상 log_type = 작업종류, action = 대상 이다.
+    function mapActivityRow(r) {
+      return {
+        id: r.id, userId: r.user_id, username: r.user_name,
+        displayName: r.data?.displayName || '', userRole: r.data?.userRole || '',
+        action: r.log_type, target: r.action,
+        before: r.data?.before ?? null, after: r.data?.after ?? null,
+        timestamp: r.created_at,
+      };
     }
 
     // 표시명 계산(회원가입 측 auth.js의 computeDisplayName과 동일 계약).
@@ -664,15 +691,14 @@
 
     // ========== DASHBOARD STATS ==========
     async function getDashboardStats() {
-      // 사용자/활동단은 Supabase 기준(activity_logs는 아직 Firestore 유지)
+      // 사용자/활동단/로그 모두 Supabase 기준
       const users = await loadUsers();
-      const q = query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(5));
-      const lSnap = await getDocs(q);
+      const recent = await dbGetMany('activity_logs', {}, { orderBy: 'created_at', asc: false, limit: 5 });
       return {
         totalUsers: users.length,
         activeUsers: users.filter(u => u.isActive).length,
         totalTeams: TEAMS.length,
-        recentLogs: lSnap.docs.map(d => ({ id: d.id, ...d.data() }))
+        recentLogs: recent.map(mapActivityRow)
       };
     }
 
@@ -1291,7 +1317,7 @@
       const panel = document.getElementById('panel-archive');
       if (!panel) return;
       let weeks = [];
-      try { const s = await getDocs(collection(db, 'archive')); s.forEach(d => weeks.push(d.id)); weeks.sort().reverse(); } catch { }
+      try { const rows = await dbGetMany('archive', {}, { orderBy: 'week_id', asc: false }); weeks = rows.map(r => r.week_id); } catch { }
       panel.innerHTML = `
     <div class="flex items-center justify-between mb-4 flex-wrap gap-3">
       <div><h2 class="text-base font-bold text-slate-800">과거 기록 조회</h2><p class="text-xs text-slate-400">주간 리셋 후 보관된 예약 이력</p></div>
@@ -1320,9 +1346,9 @@
       if (!weekId || !c) return;
       c.innerHTML = `<div class="text-center py-12"><div class="w-8 h-8 border-4 border-slate-200 border-t-violet-500 rounded-full animate-spin mx-auto mb-3"></div></div>`;
       try {
-        const snap = await getDoc(doc(db, 'archive', weekId));
-        if (!snap.exists()) { c.innerHTML = `<div class="text-center py-12 text-slate-400 text-sm">기록을 찾을 수 없습니다</div>`; return; }
-        const data = snap.data().data;
+        const rows = await dbGetMany('archive', { week_id: weekId });
+        if (!rows.length) { c.innerHTML = `<div class="text-center py-12 text-slate-400 text-sm">기록을 찾을 수 없습니다</div>`; return; }
+        const data = rows[0].data || {};
         let html = `<div class="flex justify-end mb-3"><button onclick="exportArchiveExcel('${esc(weekId)}')" class="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-3 py-1.5 rounded-lg hover:bg-emerald-100 transition-all"><i data-lucide="download" class="w-3.5 h-3.5"></i> 엑셀 저장</button></div>`;
         DAYS.forEach(day => {
           const dd = data[day.id] || {};
@@ -1333,8 +1359,8 @@
             HOURS.forEach(h => {
               html += `<tr><td class="px-2 py-1.5 border border-slate-200 font-bold text-slate-500 bg-slate-50 text-center">${h}</td>`;
               ALL_ROOMS.forEach(r => {
-                const res = dd[`${h}-${r}`];
-                if (res) { const t = getTeam(res.teamId); html += `<td class="px-2 py-1.5 border border-slate-200"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${t ? `${t.bg} ${t.text}` : 'bg-slate-100 text-slate-600'}">${esc(res.teamName)}</span></td>`; }
+                const res = dd[`${h}-${r}`.replace(/\//g, '_')];
+                if (res) { const t = getTeam(res.team_id || res.teamId); html += `<td class="px-2 py-1.5 border border-slate-200"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${t ? `${t.bg} ${t.text}` : 'bg-slate-100 text-slate-600'}">${esc(res.team_name || res.teamName)}</span></td>`; }
                 else html += `<td class="px-2 py-1.5 border border-slate-100 text-slate-200 text-center">·</td>`;
               });
               html += `</tr>`;
@@ -1350,14 +1376,14 @@
     window.exportArchiveExcel = async function (weekId) {
       showToast('엑셀 준비 중...', 'info');
       try {
-        const snap = await getDoc(doc(db, 'archive', weekId));
-        if (!snap.exists()) { showToast('데이터 없음', 'error'); return; }
-        const data = snap.data().data;
+        const arcRows = await dbGetMany('archive', { week_id: weekId });
+        if (!arcRows.length) { showToast('데이터 없음', 'error'); return; }
+        const data = arcRows[0].data || {};
         const wb = XLSX.utils.book_new();
         DAYS.forEach(day => {
           const dd = data[day.id] || {};
           const rows = [['시간', ...ALL_ROOMS]];
-          HOURS.forEach(h => rows.push([h, ...ALL_ROOMS.map(r => { const res = dd[`${h}-${r}`]; return res ? `${res.teamName}${res.isFixed ? ' (고정)' : ''}` : ''; })]));
+          HOURS.forEach(h => rows.push([h, ...ALL_ROOMS.map(r => { const res = dd[`${h}-${r}`.replace(/\//g, '_')]; return res ? `${res.team_name || res.teamName}${(res.is_fixed || res.isFixed) ? ' (고정)' : ''}` : ''; })]));
           const ws = XLSX.utils.aoa_to_sheet(rows);
           ws['!cols'] = [{ wch: 8 }, ...ALL_ROOMS.map(() => ({ wch: 14 }))];
           XLSX.utils.book_append_sheet(wb, ws, day.label);

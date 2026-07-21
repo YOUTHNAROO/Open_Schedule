@@ -130,6 +130,9 @@ room_blocks      전용 시간대 잠금
 invite_codes     초대코드 (meta)
 notifications    인앱 알림
 active_sessions  접속 세션(예약앱)
+login_logs       로그인 로그
+activity_logs    활동 로그
+archive          주간 리셋 보관
 ```
 
 </td><td valign="top">
@@ -141,11 +144,11 @@ community_boards              게시판 정의
 community_meetups             번개 모임
 chat_rooms/{id}/messages      1:1 익명채팅 (+ chat_queue 매칭)
 community_presence            커뮤니티 접속자
-notifications/{uid}/items     인앱 알림
-login_logs / activity_logs    로그
-system_settings              시트 연동 설정
-contributors                 기여자
-users / user_recovery        레거시(이관 소스)
+notifications/{uid}/items     커뮤니티 알림
+community_index / _reviews    개인 색인 · 활동 리뷰
+system_settings               시트 연동 설정
+contributors                  기여자
+user_recovery                 비밀번호 찾기(레거시)
 ```
 
 </td></tr>
