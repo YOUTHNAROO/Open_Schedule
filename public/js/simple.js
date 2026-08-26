@@ -1,6 +1,6 @@
 import S from './state.js';
 import { FLOORS, DAYS, HOURS } from './constants.js';
-import { esc, getTeam, isAdmin, getWeekDateRange } from './utils.js';
+import { esc, getTeam, isAdmin, getWeekDateRange, getWeekId, formatWeekLabel } from './utils.js';
 import { showToast } from './ui.js';
 import { getRoomBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
@@ -102,9 +102,31 @@ function renderSimpleStep1() {
     });
 }
 
+function shiftSimpleWeek(delta) {
+    const { start } = getWeekDateRange(S.currentWeekId);
+    const target = new Date(start);
+    target.setDate(start.getDate() + delta * 7);
+    const newWeekId = getWeekId(target);
+    // 데스크톱과 동일한 주차 이동 로직(sidebar.js)을 재사용: 구독 재설정 + 요일 탭 갱신.
+    if (window.navigateToWeek) window.navigateToWeek(newWeekId);
+    else { S.currentWeekId = newWeekId; window.subscribeToReservations && window.subscribeToReservations(); }
+    renderSimpleStep2();
+}
+
 function renderSimpleStep2() {
     const c = document.getElementById('simple-day-list');
     if (!c) return;
+    const nav = document.getElementById('simple-week-nav');
+    if (nav) {
+        nav.innerHTML = `
+            <button type="button" id="simple-week-prev" class="shrink-0 w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors" aria-label="이전 주"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
+            <div class="flex-1 text-center min-w-0">
+                <span class="text-sm font-bold text-slate-800">${esc(formatWeekLabel(S.currentWeekId))}</span>
+            </div>
+            <button type="button" id="simple-week-next" class="shrink-0 w-9 h-9 flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors" aria-label="다음 주"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>`;
+        nav.querySelector('#simple-week-prev')?.addEventListener('click', () => shiftSimpleWeek(-1));
+        nav.querySelector('#simple-week-next')?.addEventListener('click', () => shiftSimpleWeek(+1));
+    }
     const { start } = getWeekDateRange(S.currentWeekId);
     const today = new Date(); today.setHours(0, 0, 0, 0);
 
