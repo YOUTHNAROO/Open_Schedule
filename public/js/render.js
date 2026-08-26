@@ -24,10 +24,10 @@ function visibleRooms() {
     return visibleFloors().flatMap(f => f.rooms);
 }
 
-// 날짜 탭 우측의 [전체] / [★ 즐겨찾기 N] 세그먼트
+// 날짜 탭 우측의 [전체] / [★ 즐겨찾기 N] 세그먼트 (데스크톱 시간표 전용)
+// 모바일 간편모드는 별도 탭 없이 즐겨찾기를 목록 최상단에 고정한다(simple.js).
 function renderRoomFilterTabs() {
-    // 데스크톱 시간표와 모바일 간편모드가 같은 필터를 공유한다.
-    const targets = ['room-filter-tabs', 'room-filter-tabs-simple']
+    const targets = ['room-filter-tabs']
         .map(id => document.getElementById(id))
         .filter(Boolean);
     if (!targets.length) return;
@@ -48,8 +48,6 @@ function renderRoomFilterTabs() {
                 S.roomFilter = btn.dataset.filter;
                 renderRoomFilterTabs();
                 renderTable();
-                // 간편모드 1단계(교실 목록)도 같은 필터를 따른다.
-                window.renderSimpleStep1 && window.renderSimpleStep1();
             });
         });
     });

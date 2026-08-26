@@ -14,12 +14,17 @@ function isMobileViewport() {
     return window.innerWidth < MOBILE_BP;
 }
 
-function visibleFloorsForSimple() {
-    if (S.roomFilter !== 'fav') return FLOORS;
-    const fav = S.favoriteRooms || [];
-    return FLOORS
-        .map(f => ({ ...f, rooms: f.rooms.filter(r => fav.includes(r)) }))
-        .filter(f => f.rooms.length > 0);
+// 교실 한 칸 렌더. 즐겨찾기 상단 고정 섹션과 전체(층별) 목록에서 함께 쓴다.
+function simpleRoomItem(room) {
+    const fav = isFavorite(room);
+    const star = S.currentUser
+        ? `<button type="button" class="simple-fav-btn shrink-0 w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${fav ? 'text-amber-400' : 'text-slate-300'}" data-room="${esc(room)}" aria-label="즐겨찾기">${fav ? '★' : '☆'}</button>`
+        : '';
+    return `<button type="button" class="simple-room-btn w-full flex items-center gap-2 px-3 py-3 rounded-xl border border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/50 transition-all text-left" data-room="${esc(room)}">
+        <span class="flex-1 text-sm font-bold text-slate-800">${esc(room)}</span>
+        ${star}
+        <i data-lucide="chevron-right" class="w-4 h-4 text-slate-300 shrink-0"></i>
+    </button>`;
 }
 
 function goSimpleStep(step) {
@@ -63,34 +68,24 @@ function renderSimpleCurrentStep() {
 function renderSimpleStep1() {
     const c = document.getElementById('simple-room-list');
     if (!c) return;
-    const floors = visibleFloorsForSimple();
+    const favRooms = S.favoriteRooms || [];
 
-    if (S.roomFilter === 'fav' && !(S.favoriteRooms || []).length) {
-        c.innerHTML = `<div class="text-center py-12 text-slate-400">
-            <div class="text-3xl mb-2">☆</div>
-            <p class="text-sm font-bold text-slate-500">즐겨찾기한 교실이 없습니다</p>
-            <p class="text-xs mt-1">교실 옆 ☆ 를 눌러 추가하세요.</p>
-        </div>`;
-        return;
-    }
+    // 1) 즐겨찾기 교실은 별도 탭이 아니라 목록 최상단에 우선 배치한다.
+    const favSection = favRooms.length
+        ? `<div class="mb-3">
+            <p class="text-[10px] font-bold text-amber-500 uppercase tracking-wider px-1 mb-1.5">★ 즐겨찾기</p>
+            <div class="flex flex-col gap-1.5">${favRooms.map(simpleRoomItem).join('')}</div>
+        </div>`
+        : '';
 
-    c.innerHTML = floors.map(floor => `
+    // 2) 전체 교실(층별 그룹) — 즐겨찾기 여부와 무관하게 항상 전체를 보여준다.
+    const allSection = FLOORS.map(floor => `
         <div class="mb-3">
             <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 mb-1.5">${esc(floor.label)}</p>
-            <div class="flex flex-col gap-1.5">
-                ${floor.rooms.map(room => {
-                    const fav = isFavorite(room);
-                    const star = S.currentUser
-                        ? `<button type="button" class="simple-fav-btn shrink-0 w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${fav ? 'text-amber-400' : 'text-slate-300'}" data-room="${esc(room)}" aria-label="즐겨찾기">${fav ? '★' : '☆'}</button>`
-                        : '';
-                    return `<button type="button" class="simple-room-btn w-full flex items-center gap-2 px-3 py-3 rounded-xl border border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/50 transition-all text-left" data-room="${esc(room)}">
-                        <span class="flex-1 text-sm font-bold text-slate-800">${esc(room)}</span>
-                        ${star}
-                        <i data-lucide="chevron-right" class="w-4 h-4 text-slate-300 shrink-0"></i>
-                    </button>`;
-                }).join('')}
-            </div>
+            <div class="flex flex-col gap-1.5">${floor.rooms.map(simpleRoomItem).join('')}</div>
         </div>`).join('');
+
+    c.innerHTML = favSection + allSection;
 
     c.querySelectorAll('.simple-room-btn').forEach(btn => {
         btn.addEventListener('click', e => {
