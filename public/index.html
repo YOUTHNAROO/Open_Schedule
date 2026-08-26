@@ -67,7 +67,7 @@
                     <i data-lucide="calendar-range" class="w-5 h-5"></i>
                 </div>
                 <div>
-                    <h1 class="text-[13px] sm:text-base md:text-lg font-bold text-slate-900 leading-tight">유스나루 예약</h1>
+                    <h1 class="text-sm sm:text-base md:text-lg font-bold text-slate-900 leading-tight">유스나루 예약</h1>
                     <p class="text-[10px] text-slate-400 hidden sm:block">서울시립마포청소년센터 · 실시간 활동실 예약 시스템 v2</p>
                 </div>
             </div>
@@ -1040,22 +1040,26 @@
     </div>
 
     <!-- Mobile sticky bottom bar -->
-    <div id="mobile-bottom-bar" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[80] bg-white/95 backdrop-blur-sm border-t border-slate-200 px-3 py-2 flex items-center gap-1.5 shadow-lg">
-        <button id="mobile-team-open-btn" onclick="openMobileDrawer('teams')" class="flex-1 flex items-center gap-2 py-2 px-3 bg-teal-50 border border-teal-200 text-teal-700 text-xs font-bold rounded-xl transition-all">
-            <i data-lucide="users" class="w-3.5 h-3.5 shrink-0"></i>
+    <div id="mobile-bottom-bar" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[80] bg-white/95 backdrop-blur-sm border-t border-slate-200 px-2 py-1.5 flex items-center gap-1 shadow-lg">
+        <button id="mobile-team-open-btn" onclick="openMobileDrawer('teams')" class="flex-1 min-w-0 flex items-center gap-2 py-2.5 px-3 bg-teal-50 border border-teal-200 text-teal-700 text-sm font-bold rounded-xl transition-all">
+            <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
             <span id="mobile-bottom-team-label" class="truncate">활동단 선택</span>
         </button>
-        <button id="mobile-btn-archive" class="shrink-0 flex items-center py-2 px-2.5 bg-violet-50 text-violet-600 text-xs font-semibold rounded-xl transition-colors hover:bg-violet-100" title="과거 기록">
-            <i data-lucide="history" class="w-3.5 h-3.5"></i>
+        <button id="mobile-btn-archive" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-violet-600 transition-colors hover:bg-violet-50" title="과거 기록">
+            <i data-lucide="history" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">기록</span>
         </button>
-        <button id="mobile-btn-export" class="shrink-0 flex items-center py-2 px-2.5 bg-emerald-50 text-emerald-600 text-xs font-semibold rounded-xl transition-colors hover:bg-emerald-100" title="엑셀 저장">
-            <i data-lucide="download" class="w-3.5 h-3.5"></i>
+        <button id="mobile-btn-export" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-emerald-600 transition-colors hover:bg-emerald-50" title="엑셀 저장">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">엑셀</span>
         </button>
-        <button onclick="openMobileDrawer('admin')" class="shrink-0 flex items-center py-2 px-2.5 bg-slate-100 text-slate-600 text-xs font-semibold rounded-xl transition-colors hover:bg-slate-200" title="관리자">
-            <i data-lucide="shield" class="w-3.5 h-3.5"></i>
+        <button onclick="openMobileDrawer('admin')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="관리자">
+            <i data-lucide="shield" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">관리</span>
         </button>
-        <button onclick="openMobileDrawer('logs')" class="shrink-0 flex items-center py-2 px-2.5 bg-slate-100 text-slate-600 text-xs font-semibold rounded-xl transition-colors hover:bg-slate-200" title="로그">
-            <i data-lucide="activity" class="w-3.5 h-3.5"></i>
+        <button onclick="openMobileDrawer('logs')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="로그">
+            <i data-lucide="activity" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">로그</span>
         </button>
     </div>
 

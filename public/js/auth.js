@@ -700,7 +700,7 @@ function updateHeader() {
                 <button id="notif-btn" class="text-slate-400 hover:text-teal-600 transition-colors p-1.5 rounded-lg hover:bg-teal-50" title="알림"><i data-lucide="bell" class="w-4 h-4"></i></button>
                 <span id="notif-badge" class="${S.unreadNotifCount===0?'hidden':''} absolute -top-0.5 -right-0.5 min-w-[14px] h-3.5 rounded-full bg-red-500 text-white text-[8px] font-bold flex items-center justify-center px-0.5">${S.unreadNotifCount>9?'9+':S.unreadNotifCount}</span>
             </div>
-            <button id="chpw-btn" class="text-slate-400 hover:text-slate-700 transition-colors p-1.5 rounded-lg hover:bg-slate-100" title="비밀번호 변경"><i data-lucide="key-round" class="w-4 h-4"></i></button>
+            <button id="chpw-btn" class="hidden sm:inline-flex text-slate-400 hover:text-slate-700 transition-colors p-1.5 rounded-lg hover:bg-slate-100" title="비밀번호 변경"><i data-lucide="key-round" class="w-4 h-4"></i></button>
             <button id="logout-btn" class="text-slate-400 hover:text-red-500 transition-colors p-1.5 rounded-lg hover:bg-red-50" title="로그아웃"><i data-lucide="log-out" class="w-4 h-4"></i></button>
         </div>`;
         document.getElementById('chpw-btn')?.addEventListener('click', () => { document.getElementById('chpw-form')?.reset(); document.getElementById('chpw-error')?.classList.add('hidden'); showModal('change-pw-modal'); });
