@@ -41,6 +41,7 @@ const S = {
     simpleMode: false,
     simpleStep: 1,          // 1:교실 2:날짜 3:시간 4:입력(기존 예약 모달)
     simpleRoom: null,
+    simpleModeExplicit: false, // 사용자가 전체보기/간편모드 토글을 명시적으로 눌렀는지 (자동 진입과 구분)
 };
 
 export default S;

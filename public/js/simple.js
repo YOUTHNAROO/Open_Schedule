@@ -4,7 +4,7 @@ import { esc, getTeam, isAdmin, getWeekDateRange, getWeekId, formatWeekLabel } f
 import { showToast } from './ui.js';
 import { getRoomBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
-import { makeReservation } from './reservations.js';
+import { makeReservation, showRangeReserveModal } from './reservations.js';
 import { getReservationCardStyle } from './render.js';
 import { updateMobileBottomBar } from './mobile.js';
 
@@ -181,6 +181,16 @@ function renderSimpleStep3() {
     const day = DAYS.find(d => d.id === S.activeDay);
     if (title) title.textContent = `${S.simpleRoom} · ${day?.fullLabel || S.activeDay}`;
 
+    // 범위 예약: 기존 범위 예약 모달을 재사용(간편모드에서도 동일하게 동작).
+    const rangeBtn = document.getElementById('simple-range-btn');
+    if (rangeBtn) {
+        rangeBtn.onclick = () => {
+            if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
+            if (!S.selectedTeamId) { showToast('활동단을 먼저 선택하세요.', 'error'); return; }
+            showRangeReserveModal(null, S.simpleRoom);
+        };
+    }
+
     if (!S.currentUser) {
         c.innerHTML = `<div class="text-center py-10 text-slate-400 text-sm">로그인 후 예약할 수 있습니다.</div>`;
         return;
@@ -253,7 +263,10 @@ function applySimpleModeUI() {
 
     if (!S.currentUser) {
         S.simpleMode = false;
-    } else if (mobile && S.simpleMode === false && S.simpleStep === 1 && !S.simpleRoom) {
+        S.simpleModeExplicit = false;
+    } else if (mobile && !S.simpleModeExplicit && S.simpleMode === false && S.simpleStep === 1 && !S.simpleRoom) {
+        // 모바일 최초 진입 시에만 자동으로 간편모드로 들어간다.
+        // 사용자가 명시적으로 전체보기/간편모드 토글을 눌렀다면(simpleModeExplicit) 강제하지 않는다.
         S.simpleMode = true;
     }
 
@@ -265,7 +278,8 @@ function applySimpleModeUI() {
 
     if (toggleBtn) {
         toggleBtn.classList.toggle('hidden', !mobile || !S.currentUser);
-        toggleBtn.textContent = showSimple ? '전체보기' : '간편모드';
+        const label = toggleBtn.querySelector('span');
+        if (label) label.textContent = showSimple ? '전체보기' : '간편모드';
     }
 
     if (showSimple) {
@@ -279,6 +293,7 @@ function applySimpleModeUI() {
 function setupSimpleMode() {
     document.getElementById('btn-simple-mode-toggle')?.addEventListener('click', () => {
         if (!isMobileViewport()) return;
+        S.simpleModeExplicit = true;
         S.simpleMode = !S.simpleMode;
         if (S.simpleMode) {
             S.simpleStep = 1;
@@ -309,6 +324,7 @@ function resetSimpleModeOnLogout() {
     S.simpleMode = false;
     S.simpleStep = 1;
     S.simpleRoom = null;
+    S.simpleModeExplicit = false;
 }
 
 window.renderSimpleStep1 = renderSimpleStep1;
