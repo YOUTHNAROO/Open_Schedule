@@ -447,6 +447,14 @@ function renderTable() {
     const floors = visibleFloors();
     const rooms = floors.flatMap(f => f.rooms);
 
+    // 표 최소폭을 실제 열 수에 맞춰 동적 계산한다.
+    // index.html의 고정 min-width(2660px)는 즐겨찾기 필터로 열이 줄면
+    // 남는 폭을 열들이 나눠 가지며 비정상적으로 늘어나므로 교실 수 기준으로 재계산.
+    const tableEl = body.closest('table');
+    if (tableEl) {
+        tableEl.style.minWidth = rooms.length ? `${64 + rooms.length * 110}px` : '100%';
+    }
+
     // 즐겨찾기 탭인데 등록된 교실이 없으면 빈 표 대신 안내를 띄운다.
     if (S.roomFilter === 'fav' && rooms.length === 0) {
         body.innerHTML = `<tr><td class="py-16 text-center">
