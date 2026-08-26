@@ -42,7 +42,9 @@ function isValidHexColor(c) { return /^#[0-9a-fA-F]{6}$/.test(c); }
 // ── 연합활동(동아리 2개 이상) 선택 UI ───────────────────────────
 // 주최 동아리는 S.selectedTeamId. 여기서 고르는 것은 '참여' 동아리이며 개수 제한이 없다.
 function coTeamRows() {
-    return Array.from(document.querySelectorAll('#bm-coteam-rows .bm-coteam-sel'));
+    // select 로 한정해야 한다: custom-select.js 가 select 의 클래스를 <button>에도 복사하므로
+    // 클래스만으로 조회하면 버튼까지 매칭되어 버튼 innerHTML 이 깨진다.
+    return Array.from(document.querySelectorAll('#bm-coteam-rows select.bm-coteam-sel'));
 }
 
 // 현재 선택된 참여 동아리 id 목록(중복/빈값/주최 동아리 제외).
@@ -105,7 +107,7 @@ function addCoTeamRow() {
         <select class="bm-coteam-sel flex-1 min-w-0 px-3 py-2 text-sm border border-violet-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-violet-400 bg-white"></select>
         <button type="button" class="bm-coteam-del shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-violet-400 hover:text-red-500 hover:bg-red-50 transition-colors" aria-label="삭제">&times;</button>`;
     wrap.appendChild(row);
-    const sel = row.querySelector('.bm-coteam-sel');
+    const sel = row.querySelector('select.bm-coteam-sel');
     sel.innerHTML = coTeamOptionsFor(sel);
     sel.addEventListener('change', refreshCoTeamOptions);
     row.querySelector('.bm-coteam-del').addEventListener('click', () => { row.remove(); refreshCoTeamOptions(); });
