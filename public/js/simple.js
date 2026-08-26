@@ -1,0 +1,311 @@
+import S from './state.js';
+import { FLOORS, DAYS, HOURS } from './constants.js';
+import { esc, getTeam, isAdmin, getWeekDateRange } from './utils.js';
+import { showToast } from './ui.js';
+import { getRoomBlock } from './data.js';
+import { isFavorite, toggleFavorite } from './favorites.js';
+import { makeReservation } from './reservations.js';
+import { getReservationCardStyle } from './render.js';
+import { updateMobileBottomBar } from './mobile.js';
+
+const MOBILE_BP = 1024;
+
+function isMobileViewport() {
+    return window.innerWidth < MOBILE_BP;
+}
+
+function visibleFloorsForSimple() {
+    if (S.roomFilter !== 'fav') return FLOORS;
+    const fav = S.favoriteRooms || [];
+    return FLOORS
+        .map(f => ({ ...f, rooms: f.rooms.filter(r => fav.includes(r)) }))
+        .filter(f => f.rooms.length > 0);
+}
+
+function goSimpleStep(step) {
+    S.simpleStep = step;
+    if (step === 1) S.simpleRoom = null;
+    renderSimpleCurrentStep();
+}
+
+function renderSimpleBreadcrumb() {
+    const el = document.getElementById('simple-breadcrumb');
+    if (!el) return;
+    const day = DAYS.find(d => d.id === S.activeDay);
+    const parts = [];
+    if (S.simpleStep >= 1) parts.push('교실');
+    if (S.simpleStep >= 2 && S.simpleRoom) parts.push(esc(S.simpleRoom));
+    if (S.simpleStep >= 3 && day) parts.push(day.fullLabel);
+    if (S.simpleStep >= 4) parts.push('예약 입력');
+    el.innerHTML = parts.map((p, i) =>
+        `<span class="${i === parts.length - 1 ? 'text-teal-700 font-bold' : ''}">${p}</span>`
+    ).join('<span class="text-slate-300 mx-1">›</span>');
+}
+
+function renderSimpleCurrentStep() {
+    renderSimpleBreadcrumb();
+    const backBtn = document.getElementById('simple-back-btn');
+    if (backBtn) backBtn.classList.toggle('hidden', S.simpleStep <= 1);
+
+    const s1 = document.getElementById('simple-step-1');
+    const s2 = document.getElementById('simple-step-2');
+    const s3 = document.getElementById('simple-step-3');
+    s1?.classList.toggle('hidden', S.simpleStep !== 1);
+    s2?.classList.toggle('hidden', S.simpleStep !== 2);
+    s3?.classList.toggle('hidden', S.simpleStep !== 3);
+
+    if (S.simpleStep === 1) renderSimpleStep1();
+    else if (S.simpleStep === 2) renderSimpleStep2();
+    else if (S.simpleStep === 3) renderSimpleStep3();
+    lucide.createIcons();
+}
+
+function renderSimpleStep1() {
+    const c = document.getElementById('simple-room-list');
+    if (!c) return;
+    const floors = visibleFloorsForSimple();
+
+    if (S.roomFilter === 'fav' && !(S.favoriteRooms || []).length) {
+        c.innerHTML = `<div class="text-center py-12 text-slate-400">
+            <div class="text-3xl mb-2">☆</div>
+            <p class="text-sm font-bold text-slate-500">즐겨찾기한 교실이 없습니다</p>
+            <p class="text-xs mt-1">교실 옆 ☆ 를 눌러 추가하세요.</p>
+        </div>`;
+        return;
+    }
+
+    c.innerHTML = floors.map(floor => `
+        <div class="mb-3">
+            <p class="text-[10px] font-bold text-slate-400 uppercase tracking-wider px-1 mb-1.5">${esc(floor.label)}</p>
+            <div class="flex flex-col gap-1.5">
+                ${floor.rooms.map(room => {
+                    const fav = isFavorite(room);
+                    const star = S.currentUser
+                        ? `<button type="button" class="simple-fav-btn shrink-0 w-8 h-8 flex items-center justify-center rounded-lg transition-colors ${fav ? 'text-amber-400' : 'text-slate-300'}" data-room="${esc(room)}" aria-label="즐겨찾기">${fav ? '★' : '☆'}</button>`
+                        : '';
+                    return `<button type="button" class="simple-room-btn w-full flex items-center gap-2 px-3 py-3 rounded-xl border border-slate-200 bg-white hover:border-teal-300 hover:bg-teal-50/50 transition-all text-left" data-room="${esc(room)}">
+                        <span class="flex-1 text-sm font-bold text-slate-800">${esc(room)}</span>
+                        ${star}
+                        <i data-lucide="chevron-right" class="w-4 h-4 text-slate-300 shrink-0"></i>
+                    </button>`;
+                }).join('')}
+            </div>
+        </div>`).join('');
+
+    c.querySelectorAll('.simple-room-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+            if (e.target.closest('.simple-fav-btn')) return;
+            S.simpleRoom = btn.dataset.room;
+            goSimpleStep(2);
+        });
+    });
+    c.querySelectorAll('.simple-fav-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+            e.stopPropagation();
+            toggleFavorite(btn.dataset.room);
+        });
+    });
+}
+
+function renderSimpleStep2() {
+    const c = document.getElementById('simple-day-list');
+    if (!c) return;
+    const { start } = getWeekDateRange(S.currentWeekId);
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+
+    c.innerHTML = DAYS.map((day, idx) => {
+        const dayDate = new Date(start);
+        dayDate.setDate(start.getDate() + idx);
+        const dateStr = `${dayDate.getMonth() + 1}/${dayDate.getDate()}`;
+        const isToday = dayDate.getTime() === today.getTime();
+        const isActive = day.id === S.activeDay;
+        return `<button type="button" class="simple-day-btn w-full flex items-center gap-3 px-4 py-3 rounded-xl border transition-all text-left ${isActive ? 'border-teal-400 bg-teal-50' : 'border-slate-200 bg-white hover:border-teal-200 hover:bg-teal-50/30'}" data-day="${day.id}">
+            <div class="w-10 h-10 rounded-xl flex flex-col items-center justify-center shrink-0 ${isToday ? 'bg-teal-500 text-white' : 'bg-slate-100 text-slate-600'}">
+                <span class="text-[9px] font-semibold leading-none">${dateStr}</span>
+                <span class="text-xs font-black leading-tight">${day.label}</span>
+            </div>
+            <div class="flex-1 min-w-0">
+                <p class="text-sm font-bold text-slate-800">${day.fullLabel}</p>
+                ${isToday ? '<p class="text-[10px] text-teal-600 font-semibold">오늘</p>' : ''}
+            </div>
+            <i data-lucide="chevron-right" class="w-4 h-4 text-slate-300 shrink-0"></i>
+        </button>`;
+    }).join('');
+
+    c.querySelectorAll('.simple-day-btn').forEach(btn => {
+        btn.addEventListener('click', () => {
+            S.activeDay = btn.dataset.day;
+            window.renderDayTabs && window.renderDayTabs();
+            window.subscribeToReservations && window.subscribeToReservations();
+            goSimpleStep(3);
+        });
+    });
+}
+
+function canBookSimpleSlot(hour, room) {
+    if (!S.currentUser) return false;
+    if (!S.selectedTeamId) return false;
+    const block = getRoomBlock(hour, room);
+    if (block && !isAdmin()) {
+        const isCustomBlock = block.allowedTeamId === '__custom__';
+        const allowed = isCustomBlock
+            ? (block.allowedUserIds || []).includes(S.currentUser.id)
+            : ((S.currentUser.allowedTeams || []).includes(block.allowedTeamId) && S.selectedTeamId === block.allowedTeamId);
+        if (!allowed) return false;
+    }
+    return true;
+}
+
+function renderSimpleStep3() {
+    const c = document.getElementById('simple-time-list');
+    const title = document.getElementById('simple-time-title');
+    if (!c || !S.simpleRoom) return;
+
+    const day = DAYS.find(d => d.id === S.activeDay);
+    if (title) title.textContent = `${S.simpleRoom} · ${day?.fullLabel || S.activeDay}`;
+
+    if (!S.currentUser) {
+        c.innerHTML = `<div class="text-center py-10 text-slate-400 text-sm">로그인 후 예약할 수 있습니다.</div>`;
+        return;
+    }
+    if (!S.selectedTeamId) {
+        c.innerHTML = `<div class="text-center py-10 text-slate-400">
+            <p class="text-sm font-bold text-slate-500 mb-2">활동단을 먼저 선택하세요</p>
+            <button type="button" id="simple-pick-team" class="text-xs font-bold text-teal-600 bg-teal-50 border border-teal-200 px-3 py-1.5 rounded-lg">활동단 선택</button>
+        </div>`;
+        document.getElementById('simple-pick-team')?.addEventListener('click', () => window.openMobileDrawer?.('teams'));
+        return;
+    }
+
+    c.innerHTML = HOURS.map(hour => {
+        const key = `${hour}-${S.simpleRoom}`.replace(/\//g, '_');
+        const res = S.reservations[key];
+        const block = getRoomBlock(hour, S.simpleRoom);
+        const canBook = !res && canBookSimpleSlot(hour, S.simpleRoom);
+
+        if (res) {
+            const team = getTeam(res.teamId);
+            const card = getReservationCardStyle(res, team);
+            const coBadge = res.coTeamIds?.length ? `<span class="text-[9px] font-bold text-violet-600 bg-violet-50 border border-violet-200 px-1.5 py-0.5 rounded-full">🤝 연합</span>` : '';
+            const pending = res.status === 'pending';
+            const roomEsc = esc(S.simpleRoom).replace(/'/g, "\\'");
+            return `<button type="button" class="simple-time-res w-full text-left px-3 py-2.5 rounded-xl border-2 transition-all" style="${card.style}" onclick="openReservationDetails('${hour}','${roomEsc}')">
+                <div class="flex items-center justify-between gap-2">
+                    <span class="text-sm font-black text-slate-700">${hour}</span>
+                    <div class="flex items-center gap-1">${coBadge}${pending ? '<span class="text-[9px] font-bold text-orange-600">대기</span>' : ''}${res.isFixed ? '<span class="text-[9px]">🔒</span>' : ''}</div>
+                </div>
+                <p class="text-xs font-bold mt-1 leading-tight">${esc(res.lessonName || res.teamName)}</p>
+                ${res.userName ? `<p class="text-[10px] opacity-70 mt-0.5">${esc(res.userName)}</p>` : ''}
+            </button>`;
+        }
+
+        if (block && !canBook) {
+            const who = block.allowedTeamId === '__custom__' ? '지정 사용자 전용' : `${getTeam(block.allowedTeamId)?.name || '특정 활동단'} 전용`;
+            return `<div class="w-full px-3 py-2.5 rounded-xl border border-purple-200 bg-purple-50/80 opacity-80">
+                <div class="flex items-center justify-between"><span class="text-sm font-bold text-purple-800">${hour}</span><span class="text-[9px] text-purple-600 font-semibold">전용</span></div>
+                <p class="text-[10px] text-purple-600 mt-0.5">${esc(who)}</p>
+            </div>`;
+        }
+
+        return `<button type="button" class="simple-time-free w-full flex items-center justify-between px-3 py-3 rounded-xl border-2 border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50 transition-all" data-hour="${hour}">
+            <span class="text-sm font-bold text-slate-700">${hour}</span>
+            <span class="text-[10px] font-bold text-teal-600">예약하기</span>
+        </button>`;
+    }).join('');
+
+    c.querySelectorAll('.simple-time-free').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            const hour = btn.dataset.hour;
+            const room = S.simpleRoom;
+            if (!canBookSimpleSlot(hour, room)) {
+                showToast('이 시간대는 예약할 수 없습니다.', 'error');
+                return;
+            }
+            await makeReservation(hour, room);
+            renderSimpleStep3();
+        });
+    });
+}
+
+function applySimpleModeUI() {
+    const mobile = isMobileViewport();
+    const gridPanel = document.getElementById('schedule-grid-panel');
+    const simplePanel = document.getElementById('simple-mode-panel');
+    const toggleBtn = document.getElementById('btn-simple-mode-toggle');
+    const dayTabsRow = document.getElementById('schedule-toolbar');
+
+    if (!S.currentUser) {
+        S.simpleMode = false;
+    } else if (mobile && S.simpleMode === false && S.simpleStep === 1 && !S.simpleRoom) {
+        S.simpleMode = true;
+    }
+
+    const showSimple = mobile && S.simpleMode && !!S.currentUser;
+
+    gridPanel?.classList.toggle('hidden', showSimple);
+    simplePanel?.classList.toggle('hidden', !showSimple);
+    dayTabsRow?.classList.toggle('hidden', showSimple);
+
+    if (toggleBtn) {
+        toggleBtn.classList.toggle('hidden', !mobile || !S.currentUser);
+        toggleBtn.textContent = showSimple ? '전체보기' : '간편모드';
+    }
+
+    if (showSimple) {
+        renderSimpleCurrentStep();
+    }
+
+    updateMobileBottomBar();
+    lucide.createIcons();
+}
+
+function setupSimpleMode() {
+    document.getElementById('btn-simple-mode-toggle')?.addEventListener('click', () => {
+        if (!isMobileViewport()) return;
+        S.simpleMode = !S.simpleMode;
+        if (S.simpleMode) {
+            S.simpleStep = 1;
+            S.simpleRoom = null;
+        }
+        applySimpleModeUI();
+        if (!S.simpleMode) {
+            window.renderTable && window.renderTable();
+            window.renderRoomFilterTabs && window.renderRoomFilterTabs();
+        }
+    });
+
+    document.getElementById('simple-back-btn')?.addEventListener('click', () => {
+        if (S.simpleStep > 1) goSimpleStep(S.simpleStep - 1);
+    });
+
+    let resizeTimer;
+    window.addEventListener('resize', () => {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(() => {
+            if (!isMobileViewport()) S.simpleMode = false;
+            applySimpleModeUI();
+        }, 120);
+    });
+}
+
+function resetSimpleModeOnLogout() {
+    S.simpleMode = false;
+    S.simpleStep = 1;
+    S.simpleRoom = null;
+}
+
+window.renderSimpleStep1 = renderSimpleStep1;
+window.renderSimpleStep2 = renderSimpleStep2;
+window.renderSimpleStep3 = renderSimpleStep3;
+window.applySimpleModeUI = applySimpleModeUI;
+
+export {
+    isMobileViewport,
+    setupSimpleMode,
+    applySimpleModeUI,
+    renderSimpleStep1,
+    renderSimpleStep2,
+    renderSimpleStep3,
+    resetSimpleModeOnLogout,
+    goSimpleStep,
+};

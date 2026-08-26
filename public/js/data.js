@@ -15,6 +15,7 @@ function rowToReservation(row) {
         room: row.room,
         hour: row.hour,
         status: row.status || 'approved',
+        coTeamIds: row.co_team_ids || [],
         isFixed: row.is_fixed || false,
         comments: row.comments || [],
         note: row.note || '',
@@ -116,6 +117,8 @@ function updateMergedReservationsAndRender() {
     const df = S.fixedSchedules.filter(fs => fs.day === S.activeDay);
     S.reservations = buildMergedReservations(S.rawReservations, df);
     window.renderTable && window.renderTable();
+    // 모바일 간편모드의 시간 목록도 같은 데이터를 쓰므로 함께 갱신(실시간 반영).
+    window.renderSimpleStep3 && window.renderSimpleStep3();
     if (S.selectedReservationContext && window.renderReservationDetails) window.renderReservationDetails();
 }
 

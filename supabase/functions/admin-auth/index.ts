@@ -1,10 +1,10 @@
 // Supabase Edge Function: admin-auth
 // 목적: 클라이언트에서 불가능한 Firebase Auth 관리 작업을 안전하게 수행.
-//   - action: 'deleteUser'  → Firebase Auth 계정 완전 삭제(같은 아이디 재가입 허용; 버그 1)
+//   - action: 'deleteUser'  → Firebase Auth 계정 완전 삭제(admin·superadmin; 같은 아이디 재가입 허용; 버그 1)
 //   - action: 'setPassword' → 관리자가 다른 사용자의 비밀번호 재설정
 //
 // 보안: 호출자의 Firebase ID 토큰을 검증하고, app_users에서 role을 확인해
-//        admin/superadmin만 허용한다(완전삭제는 superadmin만).
+//        admin/superadmin만 허용한다(완전삭제/비번재설정은 admin·superadmin, 고아정리는 superadmin만).
 //
 // 배포:
 //   1) Supabase CLI: `supabase functions deploy admin-auth --no-verify-jwt`
@@ -200,7 +200,7 @@ Deno.serve(async (req) => {
     }
 
     if (action === 'deleteUser') {
-      if (role !== 'superadmin') throw new Error('완전 삭제는 최고관리자만 가능합니다.');
+      // admin/superadmin 모두 허용(상단 공통 가드에서 이미 role 검증됨).
       if (!uid) throw new Error('uid 누락');
       const r = await fetch(`${base}:delete`, {
         method: 'POST',

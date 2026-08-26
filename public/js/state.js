@@ -34,6 +34,13 @@ const S = {
     unreadNotifCount: 0,
     roomBlocks: [],
     unsubRoomBlocks: null,
+    // 계정별 교실 즐겨찾기 (app_users.data.favoriteRooms 에 영속)
+    favoriteRooms: [],
+    roomFilter: 'all',      // 'all' | 'fav' — 데스크톱 시간표 열 필터
+    // 모바일 간편모드
+    simpleMode: false,
+    simpleStep: 1,          // 1:교실 2:날짜 3:시간 4:입력(기존 예약 모달)
+    simpleRoom: null,
 };
 
 export default S;

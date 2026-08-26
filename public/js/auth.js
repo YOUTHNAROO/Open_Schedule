@@ -4,6 +4,7 @@ import { app, auth, db, doc, getDoc, initializeApp, getAuth, deleteApp,
     reauthenticateWithCredential, updatePassword } from './firebase.js';
 import { supabase, dbGet, dbInsert, dbUpdate, dbDelete } from './supabase.js';
 import S from './state.js';
+import { FEATURES } from './constants.js';
 import { esc, isAdmin, formatPhone, koErr } from './utils.js';
 import { hashAnswer, encryptPassword, decryptPassword } from './crypto.js';
 import { showToast, showModal, hideModal, showConfirm } from './ui.js';
@@ -174,15 +175,39 @@ async function applyRegInvite() {
     refreshRegDisplayName();
 }
 
+// FEATURES.inviteCodeRequired === false 일 때 초대코드 UI 숨김 + 오픈 가입 모드
+function configureRegistrationForm() {
+    const inviteRequired = FEATURES.inviteCodeRequired !== false;
+    const inviteWrap = document.getElementById('reg-invite-wrap');
+    const inviteInput = document.getElementById('reg-invite');
+    const hint = document.getElementById('reg-dispname-hint');
+
+    inviteWrap?.classList.toggle('hidden', !inviteRequired);
+    if (inviteInput) {
+        inviteInput.required = inviteRequired;
+        if (!inviteRequired) inviteInput.value = '';
+    }
+
+    if (!inviteRequired) {
+        _regInviteCtx = { userType: 'youth', teamName: null, deptMode: 'none', deptList: [], fixedDept: '', role: 'user' };
+        document.getElementById('reg-usertype-wrap')?.classList.add('hidden');
+        document.getElementById('reg-team-wrap')?.classList.add('hidden');
+        document.getElementById('reg-dept-wrap')?.classList.add('hidden');
+        if (hint) hint.textContent = '표시명은 입력한 이름으로 자동 생성됩니다.';
+        refreshRegDisplayName();
+    }
+}
+
 // 폼 라이브 이벤트 위임 (auth.js 모듈 로드 시 1회). app.js를 건드리지 않기 위함.
 function _setupRegFormListeners() {
     const form = document.getElementById('register-form');
     if (!form || form.dataset.deptWired) return;
     form.dataset.deptWired = '1';
+    configureRegistrationForm();
     let inviteTimer = null;
     form.addEventListener('input', (e) => {
         const id = e.target?.id;
-        if (id === 'reg-invite') {
+        if (id === 'reg-invite' && FEATURES.inviteCodeRequired !== false) {
             clearTimeout(inviteTimer);
             inviteTimer = setTimeout(() => { applyRegInvite(); }, 350);
         } else if (id === 'reg-name' || id === 'reg-dept-input') {
@@ -232,6 +257,7 @@ async function reclaimDormantAccount({ code, username, password }) {
 
 async function handleRegister(e) {
     e.preventDefault();
+    const inviteRequired = FEATURES.inviteCodeRequired !== false;
     const username   = document.getElementById('reg-username')?.value.trim().toLowerCase();
     const realName   = document.getElementById('reg-name')?.value.trim();
     const password   = document.getElementById('reg-password')?.value;
@@ -245,7 +271,8 @@ async function handleRegister(e) {
     const showErr    = msg => { if(errEl){ errEl.textContent = msg; errEl.classList.remove('hidden'); } };
     errEl?.classList.add('hidden');
 
-    if (!username || !realName || !password || !inviteCode || !phone || !secQ || !secA) return showErr('모든 항목을 입력하세요.');
+    if (!username || !realName || !password || !phone || !secQ || !secA) return showErr('모든 항목을 입력하세요.');
+    if (inviteRequired && !inviteCode) return showErr('초대코드를 입력하세요.');
     if (!/^[a-z0-9_]{2,20}$/.test(username)) return showErr('아이디는 영소문자·숫자·_만 2~20자로 입력하세요.');
     if (password.length < 6) return showErr('비밀번호는 6자 이상이어야 합니다.');
     if (password !== password2) return showErr('비밀번호가 일치하지 않습니다.');
@@ -256,32 +283,43 @@ async function handleRegister(e) {
     btn.disabled = true; btn.textContent = '처리 중...';
     let secApp;
     try {
-        // 초대코드 검증 (Supabase)
-        const codeRow = await dbGet('invite_codes', { code: inviteCode });
-        if (!codeRow) { showErr('유효하지 않은 초대코드입니다.'); return; }
-        if (codeRow.is_used) { showErr('이미 사용된 초대코드입니다.'); return; }
-        if (codeRow.expires_at && new Date(codeRow.expires_at) < new Date()) { showErr('만료된 초대코드입니다.'); return; }
-        if (codeRow.target_username && codeRow.target_username !== username) { showErr('이 초대코드는 지정된 사용자만 사용할 수 있습니다.'); return; }
-
-        // 부서/구분/표시명 계산 (제출 시점에 codeRow로 재계산하여 견고하게)
-        const meta = codeRow.meta || {};
-        const userType = meta.userType === 'staff' ? 'staff' : 'youth';
-        const allowedTeams = codeRow.allowed_teams || [];
+        let role = 'user';
+        let allowedTeams = [];
+        let userType = 'youth';
+        let department = '';
         let teamName = null;
-        if (userType === 'youth' && allowedTeams[0]) {
-            try { const t = await dbGet('teams', { id: allowedTeams[0] }); teamName = t?.name || null; } catch {}
+
+        if (inviteRequired) {
+            const codeRow = await dbGet('invite_codes', { code: inviteCode });
+            if (!codeRow) { showErr('유효하지 않은 초대코드입니다.'); return; }
+            if (codeRow.is_used) { showErr('이미 사용된 초대코드입니다.'); return; }
+            if (codeRow.expires_at && new Date(codeRow.expires_at) < new Date()) { showErr('만료된 초대코드입니다.'); return; }
+            if (codeRow.target_username && codeRow.target_username !== username) { showErr('이 초대코드는 지정된 사용자만 사용할 수 있습니다.'); return; }
+
+            const meta = codeRow.meta || {};
+            userType = meta.userType === 'staff' ? 'staff' : 'youth';
+            allowedTeams = codeRow.allowed_teams || [];
+            role = codeRow.role || 'user';
+            if (userType === 'youth' && allowedTeams[0]) {
+                try { const t = await dbGet('teams', { id: allowedTeams[0] }); teamName = t?.name || null; } catch {}
+            }
+            department = _getRegDepartment();
+        } else {
+            userType = 'youth';
+            role = 'user';
+            allowedTeams = [];
+            department = '';
+            teamName = null;
         }
-        const department = _getRegDepartment();
-        const dispName = computeDisplayName({ userType, teamName, department, name: realName, role: codeRow.role });
+
+        const dispName = computeDisplayName({ userType, teamName, department, name: realName, role });
         if (!dispName) { showErr('표시명을 생성할 수 없습니다. 이름을 확인해주세요.'); return; }
 
-        // 중복 아이디 확인. 활성 계정이면 차단, 비활성(삭제됨)이면 '재가입'으로 처리.
         const { data: existingUsers } = await supabase.from('app_users').select('id, is_active').eq('username', username);
         const existingUser = existingUsers?.[0];
         if (existingUser && existingUser.is_active !== false) { showErr('이미 사용 중인 아이디입니다.'); return; }
-        const isReclaim = !!existingUser; // 비활성 계정 재가입
+        const isReclaim = !!existingUser;
 
-        // Firebase Auth 계정 생성 (보조 앱으로 main onAuthStateChanged 미간섭)
         const email = `${username}@youthnaroo.local`;
         secApp = initializeApp(app.options, 'reg_' + Date.now());
         const secAuth = getAuth(secApp);
@@ -290,29 +328,30 @@ async function handleRegister(e) {
             const uc = await createUserWithEmailAndPassword(secAuth, email, password);
             uid = uc.user.uid;
         } catch (e) {
-            // 삭제됐지만 Firebase Auth 계정이 남아있는 경우 → 유효한 초대코드로 '재사용'(서버 함수가 비번 재설정)
             if (e.code === 'auth/email-already-in-use') {
-                const reclaimed = await reclaimDormantAccount({ code: inviteCode, username, password });
-                if (!reclaimed?.uid) { showErr('이미 사용 중인 아이디입니다. (재사용 실패 — 관리자에게 문의)'); return; }
-                uid = reclaimed.uid;
+                if (inviteRequired) {
+                    const reclaimed = await reclaimDormantAccount({ code: inviteCode, username, password });
+                    if (!reclaimed?.uid) { showErr('이미 사용 중인 아이디입니다. (재사용 실패 — 관리자에게 문의)'); return; }
+                    uid = reclaimed.uid;
+                } else {
+                    showErr('이미 사용 중인 아이디입니다.');
+                    return;
+                }
             } else throw e;
         }
 
-        // 재가입: 남아있던 비활성 행 제거 후 새 행 삽입(같은 uid 재사용 가능)
         if (isReclaim) { try { await dbDelete('app_users', { username }); } catch {} }
 
-        // 복구 데이터 암호화
         const answerHash = await hashAnswer(secA);
         const encPw      = await encryptPassword(password, secA);
 
-        // Supabase app_users에 저장
         await dbInsert('app_users', {
             id: uid,
             email,
             username,
             display_name: dispName,
             name: realName,
-            role: codeRow.role || 'user',
+            role,
             allowed_teams: allowedTeams,
             is_active: true,
             phone,
@@ -328,11 +367,12 @@ async function handleRegister(e) {
             },
         });
 
-        // 초대코드 사용 처리
-        await dbUpdate('invite_codes', { code: inviteCode }, {
-            is_used: true,
-            used_by: username,
-        });
+        if (inviteRequired) {
+            await dbUpdate('invite_codes', { code: inviteCode }, {
+                is_used: true,
+                used_by: username,
+            });
+        }
 
         await signOut(secAuth);
         showToast('회원가입이 완료되었습니다. 로그인해주세요.', 'success');
@@ -675,4 +715,4 @@ function updateHeader() {
     lucide.createIcons();
 }
 
-export { handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, switchLoginTab, loginUser, doLogout, authErrMsg, handleLoginSubmit, updateHeader, SECURITY_QUESTIONS, computeDisplayName, migrateLegacyUserToSupabase };
+export { handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, switchLoginTab, loginUser, doLogout, authErrMsg, handleLoginSubmit, updateHeader, SECURITY_QUESTIONS, computeDisplayName, migrateLegacyUserToSupabase, configureRegistrationForm };

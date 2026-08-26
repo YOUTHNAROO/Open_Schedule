@@ -98,6 +98,13 @@
       { id: 'ynbc', name: '청소년방송국', fullType: 'YNBC 유스나루청소년방송국', schedule: '1,3주 토요일 14:00~17:00', typicalRooms: ['방송나루', '스튜디오M', '스튜디오H'], bg: 'bg-purple-100', text: 'text-purple-800', border: 'border-purple-300', isActive: true },
     ];
 
+    // 운영 정책 스위치. public/js/constants.js 의 FEATURES 와 값을 맞춰야 한다.
+    // (admin.html 은 ES 모듈이 아니므로 DEFAULT_TEAMS 와 같은 방식으로 한 벌 더 둔다.)
+    const FEATURES = {
+      inviteCodeRequired: false,   // false: 초대코드 없이 회원가입
+      reservationApproval: false,  // false: 신청 즉시 승인
+    };
+
     // ========== STATE ==========
     let TEAMS = [...DEFAULT_TEAMS];
     let currentUser = null;
@@ -355,14 +362,21 @@
     // Supabase Edge Function `admin-auth`가 Firebase Admin SDK로 처리. 미배포 시 명확한 에러.
     async function callAdminAuthFn(action, payload) {
       const idToken = await auth.currentUser.getIdToken();
-      const res = await fetch(`${window.ENV.SUPABASE_URL}/functions/v1/admin-auth`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${window.ENV.SUPABASE_ANON_KEY}` },
-        body: JSON.stringify({ action, idToken, ...payload }),
-      });
+      let res;
+      try {
+        res = await fetch(`${window.ENV.SUPABASE_URL}/functions/v1/admin-auth`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${window.ENV.SUPABASE_ANON_KEY}` },
+          body: JSON.stringify({ action, idToken, ...payload }),
+        });
+      } catch (netErr) {
+        throw new Error('네트워크 오류로 관리자 작업을 완료하지 못했습니다.');
+      }
       if (!res.ok) {
-        const msg = await res.text().catch(() => '');
-        throw new Error(`서버 함수 오류(${res.status}): ${msg || 'admin-auth 미배포이거나 권한 없음'}`);
+        // 서버가 준 사유를 그대로 노출. '함수/미배포/admin-auth' 문구를 붙이면 koErr가 원인을 가림.
+        const msg = (await res.text().catch(() => '')).trim();
+        if (res.status === 404) throw new Error('관리자 API를 찾을 수 없습니다. 배포 상태를 확인해주세요.');
+        throw new Error(msg || `관리자 작업 실패 (HTTP ${res.status})`);
       }
       return res.json().catch(() => ({}));
     }
@@ -444,7 +458,7 @@
       if (/row-level security|permission denied|not authorized|JWT|401|403/i.test(msg)) return '권한이 없습니다. 다시 로그인한 뒤 시도해주세요.';
       if (/Could not find the .* column|schema cache|PGRST/i.test(msg)) return '데이터 처리 중 오류가 발생했습니다. 잠시 후 다시 시도해주세요.';
       if (/Failed to fetch|NetworkError|network|ERR_|timeout/i.test(msg)) return '네트워크 오류입니다. 연결 상태를 확인해주세요.';
-      if (/미배포|admin-auth|함수/i.test(msg)) return '서버 기능이 아직 준비되지 않았습니다(Edge Function 배포 필요).';
+      // 서버가 준 한국어 사유(권한/Auth 삭제 실패 등)는 그대로 노출.
       if (/[가-힣]/.test(msg)) return msg;
       return '오류가 발생했습니다. 잠시 후 다시 시도해주세요.';
     }
@@ -737,10 +751,22 @@
       return Array.from(crypto.getRandomValues(new Uint8Array(8))).map(b => chars[b % chars.length]).join('');
     }
 
+    // FEATURES.inviteCodeRequired === false 면 초대코드 메뉴를 숨긴다. (기능 코드는 그대로 보존)
+    function applyFeatureFlagsToNav() {
+      if (FEATURES.inviteCodeRequired !== false) return;
+      document.querySelectorAll('[data-tab="invite-codes"]').forEach(btn => btn.classList.add('hidden'));
+    }
+
     async function renderInviteCodes() {
       const panel = document.getElementById('panel-invite-codes');
       if (!panel) return;
       panel.innerHTML = `<div class="text-center py-16 text-slate-400"><div class="w-8 h-8 border-4 border-slate-200 border-t-teal-500 rounded-full animate-spin mx-auto mb-4"></div>로딩 중...</div>`;
+
+      const disabledBanner = FEATURES.inviteCodeRequired === false ? `
+        <div class="mx-4 mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
+          <p class="text-sm font-bold text-amber-800">초대코드 기능이 비활성화되어 있습니다</p>
+          <p class="text-xs text-amber-600 mt-1">현재는 초대코드 없이 누구나 회원가입할 수 있습니다. 아래 목록은 기존 발급 내역이며, 신규 가입에는 사용되지 않습니다.</p>
+        </div>` : '';
 
       // 초대코드는 Supabase invite_codes가 단일 출처(등록 흐름 auth.js가 여기서 읽음). snake_case→camelCase 매핑.
       const icRows = await dbGetMany('invite_codes', {}, { orderBy: 'created_at', asc: false, limit: 100 });
@@ -751,6 +777,7 @@
       }));
 
       panel.innerHTML = `
+        ${disabledBanner}
         <div class="mb-6 flex flex-wrap gap-3 items-center">
           <h2 class="text-lg font-bold text-slate-800 flex-1">초대코드 관리</h2>
           <div class="flex gap-2 flex-wrap">
@@ -1806,7 +1833,7 @@
       window.confirmHardDeleteUser(uid, username);
     };
     window.confirmHardDeleteUser = async function (uid, username) {
-      if (!await showConfirm(`사용자 [${username}]를 완전 삭제합니다.\n\n• 로그인 계정과 모든 식별정보가 영구 삭제됩니다.\n• 복구할 수 없습니다.\n• 같은 아이디로 다시 가입할 수 있게 됩니다.\n\n(이 작업은 admin-auth Edge Function 배포가 필요합니다.)`, { title: '⚠ 완전 삭제', okText: '완전 삭제', danger: true })) return;
+      if (!await showConfirm(`사용자 [${username}]를 완전 삭제합니다.\n\n• 로그인 계정과 모든 식별정보가 영구 삭제됩니다.\n• 복구할 수 없습니다.\n• 같은 아이디로 다시 가입할 수 있게 됩니다.`, { title: '⚠ 완전 삭제', okText: '완전 삭제', danger: true })) return;
       hardDeleteUser(uid, username).then(() => { showToast('사용자가 완전 삭제되었습니다.', 'success'); renderUsers(); }).catch(e => showToast(koErr(e), 'error'));
     };
 
@@ -2015,6 +2042,7 @@
       document.querySelectorAll('[data-tab]').forEach(btn => {
         btn.addEventListener('click', () => setActiveTab(btn.dataset.tab));
       });
+      applyFeatureFlagsToNav();
 
       // Logout
       document.getElementById('logout-btn')?.addEventListener('click', doLogout);

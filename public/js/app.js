@@ -4,13 +4,15 @@ import S from './state.js';
 import { HOURS, ALL_ROOMS, DAYS } from './constants.js';
 import { esc, isAdmin, getTeam, formatWeekLabel } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, fetchClientIP } from './ui.js';
-import { loginUser, doLogout, updateHeader, switchLoginTab, handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, handleLoginSubmit, SECURITY_QUESTIONS, migrateLegacyUserToSupabase } from './auth.js';
+import { loginUser, doLogout, updateHeader, switchLoginTab, handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, handleLoginSubmit, SECURITY_QUESTIONS, migrateLegacyUserToSupabase, configureRegistrationForm } from './auth.js';
 import { initData, clearAllSubscriptions } from './data.js';
 import { initOneSignal } from './push.js';
 import { markAllNotifsRead, toggleNotifPanel } from './notifications.js';
 import { renderTable, renderDayTabs, renderTeamSelectors, renderAdminSection, renderSideLogs, setLogFilter, switchDay, closeReservationDetails } from './render.js';
 import { setupLeftNav, setupSideTabs, setupFixedForm, renderLeftNav } from './sidebar.js';
 import { openMobileDrawer, closeMobileDrawer, switchMobileDrawerTab, renderMobileTeamSelectors, updateMobileBottomBar } from './mobile.js';
+import { loadFavorites } from './favorites.js';
+import { setupSimpleMode, applySimpleModeUI, resetSimpleModeOnLogout } from './simple.js';
 import { openArchiveViewer, loadArchiveData, exportCurrentExcel } from './archive.js';
 import { weeklyReset } from './fixed.js';
 
@@ -28,6 +30,8 @@ async function initApp() {
     setupSideTabs();
     setupLeftNav();
     setupFixedForm();
+    setupSimpleMode();
+    configureRegistrationForm();
 
     // Event listeners
     document.getElementById('login-form')?.addEventListener('submit', handleLoginSubmit);
@@ -155,6 +159,8 @@ async function initApp() {
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
                     };
+                    // 교실 즐겨찾기(app_users.data.favoriteRooms)를 메모리로 주입
+                    loadFavorites(userRow);
 
                     if (!isAdmin() && (S.currentUser.allowedTeams || []).length > 0) {
                         S.selectedTeamId = S.currentUser.allowedTeams[0];
@@ -186,6 +192,7 @@ async function initApp() {
                         console.error('데이터 구독 실패:', err);
                     }
                     renderTable();
+                    applySimpleModeUI(); // 모바일이면 간편모드로 진입
                 } else {
                     await signOut(auth);
                     S.currentUser = null;
@@ -204,6 +211,9 @@ async function initApp() {
         } else {
             S.currentUser = null;
             S.selectedTeamId = null;
+            S.favoriteRooms = [];
+            S.roomFilter = 'all';
+            resetSimpleModeOnLogout();
             clearAllSubscriptions();
             showModal('login-modal'); // 먼저 로그인 화면을 띄워 빈 화면 방지
             try {
@@ -212,6 +222,7 @@ async function initApp() {
                 renderAdminSection();
                 renderTable();
                 renderMobileTeamSelectors(); updateMobileBottomBar();
+                applySimpleModeUI();
             } catch (e) { console.error('로그아웃 화면 렌더 에러:', e); }
         }
     });

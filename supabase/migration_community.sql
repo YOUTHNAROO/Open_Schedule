@@ -25,6 +25,10 @@ alter table public.invite_codes
 alter table public.invite_codes
   alter column created_at set default now();
 
--- 4) (선택) 인덱스: 사용자 username 조회 가속
+-- 4) 연합활동: 한 타임에 여러 동아리가 함께 쓰는 경우 참여 동아리 ID 배열
+alter table public.reservations
+  add column if not exists co_team_ids jsonb not null default '[]'::jsonb;
+
+-- 5) (선택) 인덱스: 사용자 username 조회 가속
 create index if not exists app_users_username_idx on public.app_users (username);
 create index if not exists invite_codes_code_idx on public.invite_codes (code);

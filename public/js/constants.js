@@ -21,6 +21,21 @@ export const FLOORS = [
 ];
 export const ALL_ROOMS = FLOORS.flatMap(f => f.rooms);
 
+// 운영 정책 스위치.
+// 관련 코드(초대코드 검증·발급, 승인 대기/승인/거절)는 모두 그대로 보존되어 있으며,
+// 값을 true 로 되돌리고 배포하면 기존 동작이 그대로 복구된다.
+export const FEATURES = {
+    inviteCodeRequired: false,   // false: 초대코드 없이 회원가입
+    reservationApproval: false,  // false: 예약 신청 시 즉시 승인(pending 단계 없음)
+};
+
+// 연합활동(동아리 2개 이상) 전용 카드 색상. 단일 동아리 색과 확실히 구분되도록 그라디언트를 쓴다.
+export const CO_TEAM_STYLE = {
+    background: 'linear-gradient(135deg,#ede9fe 0%,#fce7f3 100%)',
+    border: '#c4b5fd',
+    text: '#5b21b6',
+};
+
 export const DEFAULT_TEAMS = [
     { id: 'narujigi', name: '나루지기', fullType: '청소년운영위원회', schedule: '2,4,5주 토요일 14:00~17:00', typicalRooms: ['나루지기'], bg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300', hex: '#fef3c7', hexText: '#78350f' },
     { id: 'dahim', name: '다힘', fullType: '공연동아리연합회', schedule: '보통 평일 저녁, 주말 종일', typicalRooms: ['콤마 스튜디오', '소리나루', '스튜디오M'], bg: 'bg-sky-100', text: 'text-sky-800', border: 'border-sky-300', hex: '#e0f2fe', hexText: '#0c4a6e' },

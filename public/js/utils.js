@@ -117,7 +117,6 @@ function koErr(e) {
     if (/row-level security|permission denied|not authorized|JWT|401|403/i.test(msg)) return '권한이 없습니다. 다시 로그인한 뒤 시도해주세요.';
     if (/Could not find the .* column|schema cache|PGRST/i.test(msg)) return '데이터 처리 중 오류가 발생했습니다. 관리자에게 문의하세요.';
     if (/Failed to fetch|NetworkError|network|ERR_|timeout/i.test(msg)) return '네트워크 오류입니다. 연결 상태를 확인해주세요.';
-    if (/미배포|admin-auth/i.test(msg)) return '서버 기능이 아직 준비되지 않았습니다. 관리자에게 문의하세요.';
     if (/[가-힣]/.test(msg)) return msg;          // 이미 한국어면 그대로
     return '오류가 발생했습니다. 잠시 후 다시 시도해주세요.';
 }

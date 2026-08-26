@@ -1,6 +1,6 @@
 import { supabase, dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany } from './supabase.js';
 import S from './state.js';
-import { HOURS, ALL_ROOMS } from './constants.js';
+import { HOURS, ALL_ROOMS, FEATURES } from './constants.js';
 import { esc, getTeam, isAdmin, koErr } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, expandHourRange, setupPersonTagInput, setupTagInput } from './ui.js';
 import { addActivityLog } from './logging.js';
@@ -24,6 +24,7 @@ function resRowPayload(resData, weekId, dayId, key) {
         room: resData.room || room,
         hour: resData.hour || hour,
         status: resData.status || 'approved',
+        co_team_ids: resData.coTeamIds || [],
         is_fixed: resData.isFixed || false,
         note: resData.note || '',
         comments: resData.comments || [],
@@ -37,6 +38,122 @@ function resRowPayload(resData, weekId, dayId, key) {
 }
 
 function isValidHexColor(c) { return /^#[0-9a-fA-F]{6}$/.test(c); }
+
+// ── 연합활동(동아리 2개 이상) 선택 UI ───────────────────────────
+// 주최 동아리는 S.selectedTeamId. 여기서 고르는 것은 '참여' 동아리이며 개수 제한이 없다.
+function coTeamRows() {
+    return Array.from(document.querySelectorAll('#bm-coteam-rows .bm-coteam-sel'));
+}
+
+// 현재 선택된 참여 동아리 id 목록(중복/빈값/주최 동아리 제외).
+function getCoTeamIds() {
+    const check = document.getElementById('bm-coteam-check');
+    if (!check?.checked) return [];
+    const out = [];
+    coTeamRows().forEach(sel => {
+        const v = sel.value;
+        if (v && v !== S.selectedTeamId && !out.includes(v)) out.push(v);
+    });
+    return out;
+}
+
+// 한 행의 옵션 목록. 주최 동아리와 '다른 행에서 이미 고른' 팀은 제외한다.
+function coTeamOptionsFor(selectEl) {
+    const taken = coTeamRows()
+        .filter(s => s !== selectEl)
+        .map(s => s.value)
+        .filter(Boolean);
+    const opts = ['<option value="">동아리 선택...</option>'];
+    S.TEAMS.forEach(t => {
+        if (t.id === S.selectedTeamId) return;
+        if (taken.includes(t.id)) return;
+        const sel = selectEl.value === t.id ? ' selected' : '';
+        opts.push(`<option value="${esc(t.id)}"${sel}>${esc(t.name)}</option>`);
+    });
+    return opts.join('');
+}
+
+// 모든 행의 옵션을 다시 그린다(한 행에서 고르면 다른 행에서 그 팀이 사라지도록).
+function refreshCoTeamOptions() {
+    coTeamRows().forEach(sel => {
+        const cur = sel.value;
+        sel.innerHTML = coTeamOptionsFor(sel);
+        if (cur) sel.value = cur;
+        // 커스텀 셀렉트 위젯이 라벨을 다시 읽도록 알림
+        sel.dispatchEvent(new Event('cs-refresh', { bubbles: true }));
+    });
+    updateCoTeamSummary();
+}
+
+function updateCoTeamSummary() {
+    const out = document.getElementById('bm-coteam-summary');
+    if (!out) return;
+    const ids = getCoTeamIds();
+    const host = S.selectedTeamId ? getTeam(S.selectedTeamId) : null;
+    if (!ids.length) { out.textContent = ''; out.classList.add('hidden'); return; }
+    const names = [host?.name, ...ids.map(id => getTeam(id)?.name || id)].filter(Boolean);
+    out.textContent = `표시명: ${names.join(' + ')}`;
+    out.classList.remove('hidden');
+}
+
+function addCoTeamRow() {
+    const wrap = document.getElementById('bm-coteam-rows');
+    if (!wrap) return;
+    const row = document.createElement('div');
+    row.className = 'flex items-center gap-1.5 bm-coteam-row';
+    row.innerHTML = `
+        <select class="bm-coteam-sel flex-1 min-w-0 px-3 py-2 text-sm border border-violet-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-violet-400 bg-white"></select>
+        <button type="button" class="bm-coteam-del shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-violet-400 hover:text-red-500 hover:bg-red-50 transition-colors" aria-label="삭제">&times;</button>`;
+    wrap.appendChild(row);
+    const sel = row.querySelector('.bm-coteam-sel');
+    sel.innerHTML = coTeamOptionsFor(sel);
+    sel.addEventListener('change', refreshCoTeamOptions);
+    row.querySelector('.bm-coteam-del').addEventListener('click', () => { row.remove(); refreshCoTeamOptions(); });
+    refreshCoTeamOptions();
+}
+
+// 모달을 열 때마다 연합활동 영역을 초기 상태로 되돌린다.
+function resetCoTeamUI() {
+    const check = document.getElementById('bm-coteam-check');
+    const wrap = document.getElementById('bm-coteam-wrap');
+    const rows = document.getElementById('bm-coteam-rows');
+    const hostEl = document.getElementById('bm-coteam-host');
+    if (rows) rows.innerHTML = '';
+    if (check) check.checked = false;
+    wrap?.classList.add('hidden');
+    if (hostEl) {
+        const host = S.selectedTeamId ? getTeam(S.selectedTeamId) : null;
+        hostEl.textContent = host ? host.name : '활동단 미선택';
+    }
+    updateCoTeamSummary();
+}
+
+// 체크박스/추가 버튼 배선. 모달 요소는 재사용되므로 1회만 건다.
+function wireCoTeamUI() {
+    const check = document.getElementById('bm-coteam-check');
+    const addBtn = document.getElementById('bm-coteam-add');
+    if (check && !check.dataset.wired) {
+        check.dataset.wired = '1';
+        check.addEventListener('change', () => {
+            const wrap = document.getElementById('bm-coteam-wrap');
+            wrap?.classList.toggle('hidden', !check.checked);
+            if (check.checked && coTeamRows().length === 0) addCoTeamRow();
+            updateCoTeamSummary();
+        });
+    }
+    if (addBtn && !addBtn.dataset.wired) {
+        addBtn.dataset.wired = '1';
+        addBtn.addEventListener('click', addCoTeamRow);
+    }
+}
+
+// 연합활동이면 team_name 을 "주최 + 참여1 + 참여2" 로 만든다.
+// 시트/엑셀/아카이브가 team_name 만 읽으므로 이 표기를 유지해야 호환된다.
+function composeTeamName(hostTeam, coTeamIds) {
+    if (!coTeamIds || !coTeamIds.length) return hostTeam.name;
+    const names = coTeamIds.map(id => getTeam(id)?.name).filter(Boolean);
+    return [hostTeam.name, ...names].join(' + ');
+}
 
 // ==================== RESERVATIONS ====================
 function openBookingModal({ hour = null, room = null, isRange = false, preHour = null, preRoom = null } = {}) {
@@ -83,6 +200,9 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
         if (reasonInput) reasonInput.value = '';
         if (memoInput) memoInput.value = '';
 
+        wireCoTeamUI();
+        resetCoTeamUI();
+
         showModal('booking-modal');
         (lessonInput || reasonInput)?.focus();
 
@@ -94,6 +214,7 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
             userName: personInput?.value.trim().slice(0, 20) || (S.currentUser?.displayName || ''),
             note: reasonInput?.value.trim().slice(0, 50) || '',
             memo: memoInput?.value.trim().slice(0, 100) || '',
+            coTeamIds: getCoTeamIds(),
             ...(isRange ? {
                 room: document.getElementById('bm-room')?.value,
                 startH: parseInt(document.getElementById('bm-start')?.value || '9'),
@@ -124,9 +245,12 @@ async function makeReservation(hour, room) {
     const bookingData = await openBookingModal({ hour, room });
     if (bookingData === null) return;
 
-    const isPendingFlow = !isAdmin();
+    // FEATURES.reservationApproval 이 false 면 승인 단계 없이 즉시 확정된다.
+    const isPendingFlow = FEATURES.reservationApproval && !isAdmin();
+    const coTeamIds = bookingData.coTeamIds || [];
     const resData = {
-        teamId: team.id, teamName: team.name,
+        teamId: team.id, teamName: composeTeamName(team, coTeamIds),
+        coTeamIds,
         userName: bookingData.userName || S.currentUser.displayName,
         userId: S.currentUser.id, isFixed: false,
         lessonName: bookingData.lessonName,
@@ -141,17 +265,18 @@ async function makeReservation(hour, room) {
         if (existing) throw new Error('이미 예약된 시간대입니다.');
         await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
         await addActivityLog('예약_생성', `${S.activeDay} ${hour} ${room}`, null, resData);
-        const logParts = [`[예약 신청] ${team.name}`];
+        const logParts = [`[예약 신청] ${resData.teamName}`];
+        if (coTeamIds.length) logParts.push(`연합활동 ${coTeamIds.length + 1}개 동아리`);
         if (resData.userName) logParts.push(`담당: ${resData.userName}`);
         if (resData.lessonName && resData.lessonName !== team.name) logParts.push(`수업: ${resData.lessonName}`);
         if (isPendingFlow) logParts.push('(승인 대기)');
         await addComment(key, logParts.join(' · '), { isLog: true });
         if (isPendingFlow) {
-            showToast(`${team.name} 예약 신청 완료! 담당자 승인 후 확정됩니다.`, 'info');
+            showToast(`${resData.teamName} 예약 신청 완료! 담당자 승인 후 확정됩니다.`, 'info');
         } else {
             notifyTeamLead(team.id, '새 예약', `${S.activeDay} ${hour} ${room}`);
-            showToast(`${team.name} 예약 완료!`, 'success');
-            syncGoogleSheets('reserve', S.activeDay, hour, room, team.name, S.currentUser.displayName, resData.note);
+            showToast(`${resData.teamName} 예약 완료!`, 'success');
+            syncGoogleSheets('reserve', S.activeDay, hour, room, resData.teamName, S.currentUser.displayName, resData.note);
         }
     } catch (e) { showToast(koErr(e), 'error'); }
 }
@@ -346,15 +471,18 @@ async function showRangeReserveModal(preHour = null, preRoom = null) {
     if (!team) return;
     const hours = [];
     for (let h = startH; h < endH; h++) hours.push(`${String(h).padStart(2,'0')}:00`);
-    const isPendingFlow = !isAdmin();
+    // FEATURES.reservationApproval 이 false 면 승인 단계 없이 즉시 확정된다.
+    const isPendingFlow = FEATURES.reservationApproval && !isAdmin();
+    const coTeamIds = data.coTeamIds || [];
+    const teamLabel = composeTeamName(team, coTeamIds);
     const skipped = [];
     for (const hour of hours) {
         const key = `${hour}-${room}`.replace(/\//g, '_');
         if (S.reservations[key]) { skipped.push(hour); continue; }
-        const resData = { teamId: team.id, teamName: team.name, userName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', room, hour };
+        const resData = { teamId: team.id, teamName: teamLabel, coTeamIds, userName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', room, hour };
         await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
         await addActivityLog('예약_등록', `${S.activeDay} ${hour} ${room}`, null, resData);
-        if (!isPendingFlow) syncGoogleSheets('reserve', S.activeDay, hour, room, team.name, userName || S.currentUser.displayName, note);
+        if (!isPendingFlow) syncGoogleSheets('reserve', S.activeDay, hour, room, teamLabel, userName || S.currentUser.displayName, note);
     }
     if (skipped.length > 0) showToast(`${hours.length - skipped.length}개 등록, ${skipped.length}개 건너뜀 (이미 예약됨)${isPendingFlow ? ' — 담당자 승인 후 확정됩니다.' : ''}`, 'info');
     else showToast(isPendingFlow ? `${hours.length}개 시간대 예약 신청 완료! 담당자 승인 후 확정됩니다.` : `${hours.length}개 시간대 예약 완료.`, 'success');

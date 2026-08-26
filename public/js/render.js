@@ -1,5 +1,5 @@
 import S from './state.js';
-import { HOURS, FLOORS, ALL_ROOMS, DAYS } from './constants.js';
+import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE } from './constants.js';
 import { esc, getTeam, isAdmin, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, formatTime, renderTagged, setupPersonTagInput, setupTagInput, expandHourRange } from './ui.js';
 import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation } from './reservations.js';
@@ -7,6 +7,54 @@ import { addActivityLog } from './logging.js';
 import { syncGoogleSheets } from './sheets.js';
 import { supabase } from './supabase.js';
 import { getRoomBlock } from './data.js';
+import { isFavorite, toggleFavorite } from './favorites.js';
+
+// ==================== 교실 필터 (전체 / 즐겨찾기) ====================
+// 헤더와 본문이 반드시 같은 목록을 순회해야 열이 어긋나지 않으므로,
+// 두 함수 모두 아래 헬퍼만 사용한다.
+function visibleFloors() {
+    if (S.roomFilter !== 'fav') return FLOORS;
+    const fav = S.favoriteRooms || [];
+    return FLOORS
+        .map(f => ({ ...f, rooms: f.rooms.filter(r => fav.includes(r)) }))
+        .filter(f => f.rooms.length > 0);
+}
+
+function visibleRooms() {
+    return visibleFloors().flatMap(f => f.rooms);
+}
+
+// 날짜 탭 우측의 [전체] / [★ 즐겨찾기 N] 세그먼트
+function renderRoomFilterTabs() {
+    // 데스크톱 시간표와 모바일 간편모드가 같은 필터를 공유한다.
+    const targets = ['room-filter-tabs', 'room-filter-tabs-simple']
+        .map(id => document.getElementById(id))
+        .filter(Boolean);
+    if (!targets.length) return;
+
+    const favCount = (S.favoriteRooms || []).length;
+    const on = 'bg-white text-teal-700 shadow-sm';
+    const off = 'text-slate-500 hover:text-slate-700';
+    const html = `
+        <button type="button" data-filter="all" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all ${S.roomFilter === 'all' ? on : off}">전체</button>
+        <button type="button" data-filter="fav" class="px-2.5 py-1.5 rounded-lg text-[11px] font-bold transition-all flex items-center gap-1 ${S.roomFilter === 'fav' ? on : off}">
+            <span class="${favCount ? 'text-amber-400' : 'text-slate-300'}">★</span> 즐겨찾기${favCount ? ` <span class="text-[10px] opacity-60">${favCount}</span>` : ''}
+        </button>`;
+
+    targets.forEach(c => {
+        c.innerHTML = html;
+        c.querySelectorAll('button').forEach(btn => {
+            btn.addEventListener('click', () => {
+                S.roomFilter = btn.dataset.filter;
+                renderRoomFilterTabs();
+                renderTable();
+                // 간편모드 1단계(교실 목록)도 같은 필터를 따른다.
+                window.renderSimpleStep1 && window.renderSimpleStep1();
+            });
+        });
+    });
+}
+window.renderRoomFilterTabs = renderRoomFilterTabs;
 
 // ==================== RENDER ====================
 function renderDayTabs() {
@@ -78,19 +126,27 @@ function renderTeamColorLegend() {
 function renderTableHeader() {
     const head = document.getElementById('schedule-head');
     if (!head) return;
+    const floors = visibleFloors();
     head.innerHTML = `
         <tr class="border-b border-slate-200">
             <th class="py-2 px-3 text-center text-[10px] font-bold text-slate-400 border-r border-slate-200 w-16 bg-slate-50">시간</th>
-            ${FLOORS.map(floor => `<th colspan="${floor.rooms.length}" class="py-2 px-3 text-center text-[10px] font-bold text-slate-700 border-r-2 border-slate-300 bg-slate-50/90">${esc(floor.label)}</th>`).join('')}
+            ${floors.map(floor => `<th colspan="${floor.rooms.length}" class="py-2 px-3 text-center text-[10px] font-bold text-slate-700 border-r-2 border-slate-300 bg-slate-50/90">${esc(floor.label)}</th>`).join('')}
         </tr>
         <tr class="bg-slate-50 border-b-2 border-slate-200 text-center">
             <th class="py-2 px-1 text-[10px] font-bold text-slate-400 border-r border-slate-200 bg-slate-100 w-16">구분</th>
-            ${FLOORS.flatMap(floor => floor.rooms.map((room, idx) => {
+            ${floors.flatMap(floor => floor.rooms.map((room, idx) => {
                 const isLast = idx === floor.rooms.length - 1;
-                return `<th class="py-2 px-1 text-[10px] font-bold text-slate-600 whitespace-nowrap ${isLast ? 'border-r-2 border-slate-300' : 'border-r border-slate-100'} bg-slate-50 min-w-[110px]">${esc(room)}</th>`;
+                const fav = isFavorite(room);
+                const star = S.currentUser
+                    ? `<button type="button" class="room-fav-btn ml-0.5 align-middle leading-none transition-colors ${fav ? 'text-amber-400' : 'text-slate-300 hover:text-amber-400'}" data-room="${esc(room)}" title="${fav ? '즐겨찾기 해제' : '즐겨찾기 추가'}" aria-label="${fav ? '즐겨찾기 해제' : '즐겨찾기 추가'}">${fav ? '★' : '☆'}</button>`
+                    : '';
+                return `<th class="py-2 px-1 text-[10px] font-bold text-slate-600 whitespace-nowrap ${isLast ? 'border-r-2 border-slate-300' : 'border-r border-slate-100'} bg-slate-50 min-w-[110px]">${esc(room)}${star}</th>`;
             })).join('')}
         </tr>
     `;
+    head.querySelectorAll('.room-fav-btn').forEach(btn => {
+        btn.addEventListener('click', e => { e.stopPropagation(); toggleFavorite(btn.dataset.room); });
+    });
 }
 
 function getReservationCardStyle(res, team) {
@@ -99,6 +155,13 @@ function getReservationCardStyle(res, team) {
     if (sheetColor) {
         const textColor = getTextColorForBg(sheetColor);
         return { className: 'border-slate-200', style: `background:${sheetColor};border-color:${sheetColor};color:${textColor};` };
+    }
+    // 연합활동(동아리 2개 이상)은 단일 동아리 색과 구분되는 전용 색상으로 표시.
+    if (res?.coTeamIds?.length) {
+        return {
+            className: 'border-violet-300',
+            style: `background:${CO_TEAM_STYLE.background};border-color:${CO_TEAM_STYLE.border};color:${CO_TEAM_STYLE.text};`,
+        };
     }
     if (team) {
         // Firestore color 필드 → DEFAULT_TEAMS hex → CSS 클래스 순서로 적용
@@ -178,6 +241,17 @@ function renderReservationDetails() {
             </div>
         </div>` : '';
 
+    // 연합활동: 주최 + 참여 동아리 칩 목록
+    const coTeamIds = res.coTeamIds || [];
+    const coTeamBlock = coTeamIds.length ? `
+        <div class="mt-3 rounded-xl border border-violet-200 bg-violet-50 px-3 py-2.5">
+            <p class="text-[10px] font-bold text-violet-500 mb-2 uppercase tracking-wide">🤝 연합활동 (${coTeamIds.length + 1}개 동아리)</p>
+            <div class="flex flex-wrap gap-1.5">
+                <span class="text-[11px] font-bold text-violet-800 bg-white border border-violet-200 px-2 py-0.5 rounded-full">${esc(team?.name || res.teamName || '주최')} <span class="text-[9px] opacity-60">주최</span></span>
+                ${coTeamIds.map(id => `<span class="text-[11px] font-semibold text-violet-700 bg-white border border-violet-200 px-2 py-0.5 rounded-full">${esc(getTeam(id)?.name || id)}</span>`).join('')}
+            </div>
+        </div>` : '';
+
     const isPendingRes = res.status === 'pending';
     const pendingBanner = isPendingRes ? `
         <div class="mx-5 mt-5 rounded-xl border-2 border-orange-300 bg-orange-50 p-4">
@@ -203,6 +277,7 @@ function renderReservationDetails() {
                     <p class="text-[11px] font-bold text-teal-600 mb-1">${DAYS.find(d => d.id === S.activeDay)?.fullLabel || S.activeDay} · ${esc(hour)} · ${esc(room)}</p>
                     <h2 class="text-lg font-black text-slate-900 leading-tight">${esc(res.teamName || '예약')}</h2>
                     <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
+                    ${coTeamBlock}
                     ${applicantBlock}
                 </div>
                 <button id="reservation-detail-close" class="p-2 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors shrink-0" title="닫기">
@@ -365,13 +440,30 @@ function renderReservationDetails() {
 
 function renderTable() {
     renderTableHeader();
+    renderRoomFilterTabs();
     const body = document.getElementById('schedule-body');
     if (!body) return;
     body.innerHTML = '';
 
+    // 헤더와 반드시 동일한 목록을 순회해야 열이 어긋나지 않는다.
+    const floors = visibleFloors();
+    const rooms = floors.flatMap(f => f.rooms);
+
+    // 즐겨찾기 탭인데 등록된 교실이 없으면 빈 표 대신 안내를 띄운다.
+    if (S.roomFilter === 'fav' && rooms.length === 0) {
+        body.innerHTML = `<tr><td class="py-16 text-center">
+            <div class="text-slate-400">
+                <div class="text-3xl mb-2">☆</div>
+                <p class="text-sm font-bold text-slate-500">즐겨찾기한 교실이 없습니다</p>
+                <p class="text-xs mt-1">교실 이름 옆의 ☆ 를 눌러 추가하세요.</p>
+            </div></td></tr>`;
+        lucide.createIcons();
+        return;
+    }
+
     // 연속 동일 팀 예약 셀 병합 사전 계산
     const cellSpan = {}; // key -> { rowspan: N } 또는 { skip: true }
-    ALL_ROOMS.forEach(room => {
+    rooms.forEach(room => {
         let i = 0;
         while (i < HOURS.length) {
             const hour = HOURS[i];
@@ -403,8 +495,8 @@ function renderTable() {
         timeTd.className = 'py-3 px-2 text-center font-bold text-xs text-slate-500 bg-slate-50/80 border-r border-slate-200 w-16 sticky left-0 z-10';
         timeTd.textContent = hour;
         tr.appendChild(timeTd);
-        ALL_ROOMS.forEach(room => {
-            const floor = FLOORS.find(f => f.rooms.includes(room));
+        rooms.forEach(room => {
+            const floor = floors.find(f => f.rooms.includes(room));
             const isLast = floor && floor.rooms[floor.rooms.length - 1] === room;
             const key = `${hour}-${room}`.replace(/\//g, '_');
             const span = cellSpan[key];
@@ -426,7 +518,8 @@ function renderTable() {
                 }
                 const mergeCount = span?.rowspan || 1;
                 const minH = `min-height:${mergeCount > 1 ? mergeCount * 54 - 4 : 46}px;`;
-                const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n예약자: ${res.userName || ''}${res.note ? `\n메모: ${res.note}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
+                const coCount = res.coTeamIds?.length ? res.coTeamIds.length + 1 : 0;
+                const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}${coCount ? ` [연합활동 ${coCount}개 동아리]` : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n예약자: ${res.userName || ''}${res.note ? `\n메모: ${res.note}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
                 if (isPending) {
                     td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 border-dashed shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-orange-300" style="background:#fff7ed;${minH}" title="${esc(titleAttr)}">
                         <span class="text-[9px] font-bold text-orange-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="hourglass" class="w-2.5 h-2.5"></i> 승인 대기</span>
@@ -447,6 +540,7 @@ function renderTable() {
                         ${res.isFixed ? '🔒' : ''}
                         ${res.note ? '<i data-lucide="message-square" class="w-2.5 h-2.5 opacity-60"></i>' : ''}
                     </span>
+                    ${coCount ? `<span class="text-[9px] font-bold flex items-center gap-0.5 leading-none mb-0.5 opacity-80">🤝 연합 ${coCount}</span>` : ''}
                     <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5">${esc(displayName)}</span>
                     <span class="text-[9px] opacity-60 mt-0.5 break-words w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
                     ${mergeCount > 1 ? `<span class="text-[8px] opacity-40 mt-0.5">${hour} ~ ${HOURS[HOURS.indexOf(hour) + mergeCount] || ''}</span>` : ''}
@@ -634,6 +728,10 @@ function switchDay(dayId) {
     S.activeDay = dayId;
     renderDayTabs();
     window.subscribeToReservations && window.subscribeToReservations();
+    // 간편모드 시간 목록도 선택한 요일로 맞춘다.
+    if (S.simpleMode && S.simpleStep === 3) {
+        window.renderSimpleStep3 && window.renderSimpleStep3();
+    }
 }
 
 
