@@ -1,4 +1,4 @@
-import { DEFAULT_TEAMS } from './constants.js';
+import { DEFAULT_TEAMS, FEATURES } from './constants.js';
 
 function _getWeekId() {
     const d = new Date();
@@ -34,6 +34,11 @@ const S = {
     unreadNotifCount: 0,
     roomBlocks: [],
     unsubRoomBlocks: null,
+    // 다중 신청 대기열: S.requests[key] = [요청 객체...] (status='pending'만 담는다)
+    requests: {},
+    unsubRequests: null,
+    // 예약 승인 on/off (부팅 시 app_settings 값으로 덮어씀. FEATURES.reservationApproval 은 기본값)
+    reservationApproval: FEATURES.reservationApproval,
     // 계정별 교실 즐겨찾기 (app_users.data.favoriteRooms 에 영속)
     favoriteRooms: [],
     roomFilter: 'all',      // 'all' | 'fav' — 데스크톱 시간표 열 필터

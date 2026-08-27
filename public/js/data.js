@@ -25,8 +25,31 @@ function rowToReservation(row) {
         sheetColor: row.sheet_color || '',
         sheetOwner: row.sheet_owner || '',
         updatedBy: row.updated_by || '',
+        department: row.department || '',
         createdAt: row.created_at,
         updatedAt: row.updated_at,
+    };
+}
+
+function rowToRequest(row) {
+    return {
+        id: row.id,
+        weekId: row.week_id,
+        dayId: row.day_id,
+        key: row.key,
+        teamId: row.team_id,
+        teamName: row.team_name,
+        userId: row.user_id,
+        userName: row.user_name,
+        department: row.department || '',
+        coTeamIds: row.co_team_ids || [],
+        lessonName: row.lesson_name || '',
+        note: row.note || '',
+        memo: row.memo || '',
+        status: row.status || 'pending',
+        decidedBy: row.decided_by || '',
+        decidedAt: row.decided_at,
+        createdAt: row.created_at,
     };
 }
 
@@ -62,6 +85,7 @@ function rowToTeam(row) {
         leaderId: row.leader_id || '',
         leaderIds: row.leader_ids || [],
         slackWebhookUrl: row.slack_webhook_url || '',
+        deptConfig: row.dept_config || { enabled: false, list: [], reserveByDept: false },
     };
 }
 
@@ -90,6 +114,7 @@ async function initData() {
     loadTeamsFromDB();
     subscribeToFixedSchedules();
     subscribeToReservations();
+    subscribeToRequests();
     subscribeToActivityLogs();
     subscribeRoomBlocks();
     setupPresence();
@@ -100,12 +125,14 @@ async function initData() {
 function clearAllSubscriptions() {
     if (S.unsubFixed) { S.unsubFixed(); S.unsubFixed = null; }
     if (S.unsubReservations) { S.unsubReservations(); S.unsubReservations = null; }
+    if (S.unsubRequests) { S.unsubRequests(); S.unsubRequests = null; }
     if (S.unsubLogs) { S.unsubLogs(); S.unsubLogs = null; }
     if (S.unsubPresence) { S.unsubPresence(); S.unsubPresence = null; }
     if (S.unsubNotifications) { S.unsubNotifications(); S.unsubNotifications = null; }
     if (S.unsubRoomBlocks) { S.unsubRoomBlocks(); S.unsubRoomBlocks = null; }
     if (S.presenceInterval) { clearInterval(S.presenceInterval); S.presenceInterval = null; }
     S.rawReservations = {};
+    S.requests = {};
     S.fixedSchedules = [];
     S.activityLogs = [];
     S.roomBlocks = [];
@@ -166,6 +193,41 @@ function subscribeToReservations() {
         .then(({ data }) => handleRows(data || []));
 
     S.unsubReservations = () => supabase.removeChannel(channel);
+}
+
+// 승인 대기 신청(reservation_requests) 구독. pending 만 S.requests[key] 배열로 병합한다.
+function subscribeToRequests() {
+    if (S.unsubRequests) { S.unsubRequests(); S.unsubRequests = null; }
+
+    const handleRows = (rows) => {
+        const map = {};
+        (rows || []).forEach(row => {
+            const r = rowToRequest(row);
+            if (r.status !== 'pending') return;
+            if (!map[r.key]) map[r.key] = [];
+            map[r.key].push(r);
+        });
+        S.requests = map;
+        updateMergedReservationsAndRender();
+    };
+
+    const channel = supabase.channel(`req-${S.currentWeekId}-${S.activeDay}`)
+        .on('postgres_changes', {
+            event: '*', schema: 'public', table: 'reservation_requests',
+            filter: `week_id=eq.${S.currentWeekId}`
+        }, async () => {
+            const { data } = await supabase.from('reservation_requests').select('*')
+                .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay);
+            handleRows(data || []);
+        })
+        .subscribe();
+
+    // 초기 로드
+    supabase.from('reservation_requests').select('*')
+        .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay)
+        .then(({ data }) => handleRows(data || []));
+
+    S.unsubRequests = () => supabase.removeChannel(channel);
 }
 
 function subscribeToFixedSchedules() {
@@ -266,7 +328,7 @@ async function loadTeamsFromDB() {
 
 export {
     initData, clearAllSubscriptions, updateMergedReservationsAndRender,
-    subscribeToReservations, subscribeToFixedSchedules, subscribeToActivityLogs,
+    subscribeToReservations, subscribeToRequests, subscribeToFixedSchedules, subscribeToActivityLogs,
     subscribeRoomBlocks, getRoomBlock, loadTeamsFromDB,
-    rowToReservation, rowToFixedSchedule, rowToTeam, rowToRoomBlock
+    rowToReservation, rowToRequest, rowToFixedSchedule, rowToTeam, rowToRoomBlock
 };

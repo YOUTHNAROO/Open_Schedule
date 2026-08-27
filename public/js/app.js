@@ -17,6 +17,18 @@ import { openArchiveViewer, loadArchiveData, exportCurrentExcel } from './archiv
 import { weeklyReset } from './fixed.js';
 
 // ==================== INIT ====================
+// 런타임 설정(app_settings) 로드: 예약 승인 on/off 등.
+async function loadAppSettings() {
+    try {
+        const row = await dbGet('app_settings', { key: 'reservation_approval' });
+        if (row && row.value && typeof row.value.enabled === 'boolean') {
+            S.reservationApproval = row.value.enabled;
+        }
+    } catch (e) {
+        // 테이블 미생성 등 실패 시 state.js 기본값(FEATURES.reservationApproval) 유지
+    }
+}
+
 async function initApp() {
     fetchClientIP(); // background
 
@@ -158,6 +170,7 @@ async function initApp() {
                         role: userRow.role,
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
+                        department: (userRow.data && userRow.data.department) || '',
                     };
                     // 교실 즐겨찾기(app_users.data.favoriteRooms)를 메모리로 주입
                     loadFavorites(userRow);
@@ -187,6 +200,7 @@ async function initApp() {
                     initOneSignal();
 
                     try {
+                        await loadAppSettings();
                         await initData();
                     } catch (err) {
                         console.error('데이터 구독 실패:', err);

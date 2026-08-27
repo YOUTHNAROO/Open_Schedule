@@ -32,3 +32,42 @@ alter table public.reservations
 -- 5) (선택) 인덱스: 사용자 username 조회 가속
 create index if not exists app_users_username_idx on public.app_users (username);
 create index if not exists invite_codes_code_idx on public.invite_codes (code);
+
+-- ===== 일괄승인 · 다중 신청 대기열 · 하위부서 표시 =====
+-- 6) 예약 신청 대기열: 한 슬롯에 여러 팀이 동시에 신청할 수 있게 별도 테이블로 관리.
+--    reservations 는 확정(승인) 1행만 유지하고, 대기/거절/취소는 이 테이블에서 관리한다.
+create table if not exists public.reservation_requests (
+  id uuid primary key default gen_random_uuid(),
+  week_id text not null,
+  day_id text not null,
+  key text not null,                     -- "{hour}-{room}" (슬래시→언더스코어)
+  team_id text,
+  team_name text,
+  user_id text,
+  user_name text,
+  department text,                       -- 하위부서 표시용 (신청자 본인 부서)
+  co_team_ids jsonb not null default '[]'::jsonb,
+  lesson_name text,
+  note text,
+  memo text,
+  status text not null default 'pending', -- pending | approved | rejected | cancelled
+  decided_by text,                        -- 결정한 관리자
+  decided_at timestamptz,
+  created_at timestamptz default now()
+);
+create index if not exists reservation_requests_lookup_idx
+  on public.reservation_requests (week_id, day_id, key);
+create index if not exists reservation_requests_status_idx
+  on public.reservation_requests (status);
+
+-- 7) 런타임 설정(예약 승인 on/off 등). key=예약_승인, value={"enabled":bool}
+create table if not exists public.app_settings (
+  key text primary key,
+  value jsonb not null default '{}'::jsonb,
+  updated_at timestamptz default now(),
+  updated_by text
+);
+
+-- 8) 확정 예약에 하위부서 표시 컬럼 추가
+alter table public.reservations
+  add column if not exists department text;

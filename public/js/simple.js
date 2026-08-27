@@ -226,6 +226,15 @@ function renderSimpleStep3() {
             </button>`;
         }
 
+        const queue = S.requests[key] || [];
+        if (queue.length) {
+            const roomEsc = esc(S.simpleRoom).replace(/'/g, "\\'");
+            return `<button type="button" class="simple-time-queue w-full text-left px-3 py-2.5 rounded-xl border-2 border-dashed border-orange-300 bg-orange-50/80 transition-all" onclick="openRequestQueueDetails('${hour}','${roomEsc}')">
+                <div class="flex items-center justify-between"><span class="text-sm font-bold text-orange-700">${hour}</span><span class="text-[9px] font-bold text-orange-500">승인 대기 ${queue.length}명</span></div>
+                <p class="text-[11px] font-semibold text-orange-700 mt-0.5">${esc(queue.slice(0, 2).map(r => r.teamName).join(' · '))}</p>
+            </button>`;
+        }
+
         if (block && !canBook) {
             const who = block.allowedTeamId === '__custom__' ? '지정 사용자 전용' : `${getTeam(block.allowedTeamId)?.name || '특정 활동단'} 전용`;
             return `<div class="w-full px-3 py-2.5 rounded-xl border border-purple-200 bg-purple-50/80 opacity-80">

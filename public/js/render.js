@@ -2,7 +2,7 @@ import S from './state.js';
 import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE } from './constants.js';
 import { esc, getTeam, isAdmin, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, formatTime, renderTagged, setupPersonTagInput, setupTagInput, expandHourRange } from './ui.js';
-import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation } from './reservations.js';
+import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation, approveRequest, rejectRequest, cancelRequest } from './reservations.js';
 import { addActivityLog } from './logging.js';
 import { syncGoogleSheets } from './sheets.js';
 import { supabase } from './supabase.js';
@@ -274,6 +274,7 @@ function renderReservationDetails() {
                 <div class="min-w-0 flex-1">
                     <p class="text-[11px] font-bold text-teal-600 mb-1">${DAYS.find(d => d.id === S.activeDay)?.fullLabel || S.activeDay} · ${esc(hour)} · ${esc(room)}</p>
                     <h2 class="text-lg font-black text-slate-900 leading-tight">${esc(res.teamName || '예약')}</h2>
+                    ${res.department ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5"><span class="text-[10px] font-bold text-teal-700">하위부서</span><span class="text-[11px] font-semibold text-teal-800">${esc(res.department)}</span></div>` : ''}
                     <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
                     ${coTeamBlock}
                     ${applicantBlock}
@@ -548,12 +549,21 @@ function renderTable() {
                     </span>
                     ${coCount ? `<span class="text-[9px] font-bold flex items-center gap-0.5 leading-none mb-0.5 opacity-80">🤝 연합 ${coCount}</span>` : ''}
                     <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5">${esc(displayName)}</span>
+                    ${res.department ? `<span class="text-[8px] font-bold mt-0.5 bg-black/10 rounded px-1 py-px">${esc(res.department)}</span>` : ''}
                     <span class="text-[9px] opacity-60 mt-0.5 break-words w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
                     ${mergeCount > 1 ? `<span class="text-[8px] opacity-40 mt-0.5">${hour} ~ ${HOURS[HOURS.indexOf(hour) + mergeCount] || ''}</span>` : ''}
                     <span class="absolute bottom-0.5 right-1 opacity-0 group-hover:opacity-80 transition-opacity"><i data-lucide="settings-2" class="w-3 h-3"></i></span>
                 </button>`;
                 }
             } else {
+                const queue = S.requests[key] || [];
+                if (queue.length) {
+                    const qNames = queue.slice(0, 2).map(r => r.teamName).join(' · ');
+                    td.innerHTML = `<button type="button" onclick="openRequestQueueDetails('${hour}','${room}')" class="w-full min-h-[46px] flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 border-dashed border-orange-300 bg-orange-50/70 hover:bg-orange-50 transition-all" title="${esc(`승인 대기 ${queue.length}명\n${queue.map(r => r.teamName).join(', ')}`)}">
+                        <span class="text-[9px] font-bold text-orange-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="users" class="w-2.5 h-2.5"></i> 승인 대기 ${queue.length}명</span>
+                        <span class="text-[9px] font-semibold text-orange-700 break-words w-full text-center px-0.5 leading-tight">${esc(qNames)}</span>
+                    </button>`;
+                } else {
                 const block = getRoomBlock(hour, room);
                 if (block) {
                     const isCustomBlock = block.allowedTeamId === '__custom__';
@@ -576,6 +586,7 @@ function renderTable() {
                     td.innerHTML = `<div onclick="${canBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex items-center justify-center rounded-lg border border-dashed ${canBook ? 'border-slate-200 hover:border-teal-400 hover:bg-teal-50 cursor-pointer' : 'border-slate-100'} transition-all group">
                         ${canBook ? `<span class="text-[9px] text-slate-300 group-hover:text-teal-500 flex items-center gap-0.5 font-semibold"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
                     </div>`;
+                }
                 }
             }
             tr.appendChild(td);
@@ -656,6 +667,83 @@ function showBookingTypeModal(hour, room) {
         overlay.onclick = e => { if (e.target === overlay) { cleanup(); resolve(null); } };
     });
 }
+
+function openRequestQueueDetails(hour, room) {
+    const key = `${hour}-${room}`.replace(/\//g, '_');
+    const queue = S.requests[key] || [];
+    const admin = isAdmin();
+    const itemsHtml = queue.length ? queue.map(r => {
+        const myReq = S.currentUser && r.userId === S.currentUser.id;
+        const dept = r.department ? `<span class="text-[9px] font-bold text-teal-700 bg-teal-50 border border-teal-200 px-1.5 py-0.5 rounded-full">${esc(r.department)}</span>` : '';
+        const timeStr = r.createdAt ? formatTime(r.createdAt) : '';
+        const adminBtns = admin
+            ? `<div class="flex gap-1.5 shrink-0">
+                <button data-approve="${esc(r.id)}" class="px-2.5 py-1 rounded-lg bg-teal-600 text-white text-[11px] font-bold hover:bg-teal-700">승인</button>
+                <button data-reject="${esc(r.id)}" class="px-2.5 py-1 rounded-lg bg-red-500 text-white text-[11px] font-bold hover:bg-red-600">거절</button>
+            </div>`
+            : (myReq ? `<button data-cancel="${esc(r.id)}" class="px-2.5 py-1 rounded-lg border border-red-200 text-red-600 text-[11px] font-bold hover:bg-red-50 shrink-0">취소</button>` : '');
+        return `<div class="flex items-center gap-2 p-2.5 rounded-xl border border-slate-200 bg-slate-50/60">
+            <div class="min-w-0 flex-1">
+                <div class="flex items-center gap-1.5 flex-wrap">
+                    <span class="text-xs font-bold text-slate-800">${esc(r.teamName)}</span>
+                    ${dept}
+                </div>
+                <p class="text-[10px] text-slate-400 mt-0.5">${esc(r.userName || '')}${timeStr ? ` · ${timeStr}` : ''}</p>
+            </div>
+            ${adminBtns}
+        </div>`;
+    }).join('') : `<p class="text-xs text-slate-400 text-center py-4">대기 중인 신청이 없습니다.</p>`;
+
+    const overlay = document.createElement('div');
+    overlay.className = 'fixed inset-0 z-[99] flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm';
+    overlay.innerHTML = `
+        <div class="bg-white rounded-2xl shadow-2xl p-5 w-full max-w-sm border border-slate-200 max-h-[85vh] flex flex-col">
+            <div class="flex items-start justify-between mb-1">
+                <div>
+                    <p class="text-sm font-bold text-slate-800">승인 대기</p>
+                    <p class="text-xs text-slate-400">${esc(hour)} · ${esc(room)} · ${queue.length}건</p>
+                </div>
+                <button id="_q-close" class="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-700 transition-colors shrink-0" title="닫기"><i data-lucide="x" class="w-4 h-4"></i></button>
+            </div>
+            <div class="space-y-2 overflow-y-auto pr-1 mt-2">${itemsHtml}</div>
+            <div class="flex gap-2 mt-4">
+                ${S.currentUser ? `<button id="_q-apply" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-teal-600 text-white hover:bg-teal-700 transition-colors">나도 신청하기</button>` : ''}
+                <button id="_q-cancel" class="${S.currentUser ? 'px-3' : 'flex-1'} py-2.5 rounded-xl text-sm font-bold bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors">닫기</button>
+            </div>
+        </div>`;
+    document.body.appendChild(overlay);
+    const cleanup = () => { if (overlay.parentNode) overlay.parentNode.removeChild(overlay); };
+    overlay.querySelector('#_q-close')?.addEventListener('click', cleanup);
+    overlay.querySelector('#_q-cancel')?.addEventListener('click', cleanup);
+    overlay.onclick = e => { if (e.target === overlay) cleanup(); };
+    overlay.querySelector('#_q-apply')?.addEventListener('click', async () => {
+        cleanup();
+        await makeReservation(hour, room);
+    });
+    overlay.querySelectorAll('[data-approve]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            await approveRequest(btn.dataset.approve);
+            cleanup();
+        });
+    });
+    overlay.querySelectorAll('[data-reject]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            await rejectRequest(btn.dataset.reject);
+            cleanup();
+        });
+    });
+    overlay.querySelectorAll('[data-cancel]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+            btn.disabled = true;
+            await cancelRequest(btn.dataset.cancel);
+            cleanup();
+        });
+    });
+    lucide.createIcons();
+}
+window.openRequestQueueDetails = openRequestQueueDetails;
 
 async function handleBookClick(h, r) {
     if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
@@ -741,4 +829,4 @@ function switchDay(dayId) {
 }
 
 
-export { renderDayTabs, renderTeamSelectors, renderTeamColorLegend, renderTableHeader, getReservationCardStyle, getReservationByContext, canEditReservation, openReservationDetails, closeReservationDetails, renderReservationDetails, renderTable, renderAdminSection, renderSideLogs, showBookingTypeModal, handleBookClick, handleCancelClick, approvePendingFromDetail, rejectPendingFromDetail, setLogFilter, switchDay };
+export { renderDayTabs, renderTeamSelectors, renderTeamColorLegend, renderTableHeader, getReservationCardStyle, getReservationByContext, canEditReservation, openReservationDetails, closeReservationDetails, renderReservationDetails, renderTable, renderAdminSection, renderSideLogs, showBookingTypeModal, openRequestQueueDetails, handleBookClick, handleCancelClick, approvePendingFromDetail, rejectPendingFromDetail, setLogFilter, switchDay };

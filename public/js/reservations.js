@@ -1,6 +1,6 @@
 import { supabase, dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany } from './supabase.js';
 import S from './state.js';
-import { HOURS, ALL_ROOMS, FEATURES } from './constants.js';
+import { HOURS, ALL_ROOMS, DAYS, FEATURES } from './constants.js';
 import { esc, getTeam, isAdmin, koErr } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, expandHourRange, setupPersonTagInput, setupTagInput } from './ui.js';
 import { addActivityLog } from './logging.js';
@@ -34,6 +34,26 @@ function resRowPayload(resData, weekId, dayId, key) {
         sheet_color: resData.sheetColor || '',
         sheet_owner: resData.sheetOwner || '',
         updated_by: resData.updatedBy || '',
+        department: resData.department || '',
+    };
+}
+
+// reservation_requests 테이블 insert payload (승인 대기 신청). status는 항상 pending.
+function requestRowPayload(reqData, weekId, dayId, key) {
+    return {
+        week_id: weekId,
+        day_id: dayId,
+        key,
+        team_id: reqData.teamId,
+        team_name: reqData.teamName,
+        user_id: reqData.userId,
+        user_name: reqData.userName,
+        department: reqData.department || '',
+        co_team_ids: reqData.coTeamIds || [],
+        lesson_name: reqData.lessonName || '',
+        note: reqData.note || '',
+        memo: reqData.memo || '',
+        status: 'pending',
     };
 }
 
@@ -247,9 +267,11 @@ async function makeReservation(hour, room) {
     const bookingData = await openBookingModal({ hour, room });
     if (bookingData === null) return;
 
-    // FEATURES.reservationApproval 이 false 면 승인 단계 없이 즉시 확정된다.
-    const isPendingFlow = FEATURES.reservationApproval && !isAdmin();
+    // S.reservationApproval 이 켜져 있으면(관리자 제외) 신청 → reservation_requests 대기열.
+    const isPendingFlow = S.reservationApproval && !isAdmin();
     const coTeamIds = bookingData.coTeamIds || [];
+    // 하위부서 표시: 팀이 '하위부서로 예약' 모드일 때만 본인 부서를 붙인다.
+    const department = (team.deptConfig?.reserveByDept && S.currentUser.department) ? S.currentUser.department : '';
     const resData = {
         teamId: team.id, teamName: composeTeamName(team, coTeamIds),
         coTeamIds,
@@ -259,23 +281,29 @@ async function makeReservation(hour, room) {
         note: bookingData.note,
         memo: bookingData.memo,
         status: isPendingFlow ? 'pending' : 'approved',
+        department,
         room, hour,
     };
 
     try {
-        const existing = await dbGet('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay });
-        if (existing) throw new Error('이미 예약된 시간대입니다.');
-        await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
-        await addActivityLog('예약_생성', `${S.activeDay} ${hour} ${room}`, null, resData);
-        const logParts = [`[예약 신청] ${resData.teamName}`];
-        if (coTeamIds.length) logParts.push(`연합활동 ${coTeamIds.length + 1}개 동아리`);
-        if (resData.userName) logParts.push(`담당: ${resData.userName}`);
-        if (resData.lessonName && resData.lessonName !== team.name) logParts.push(`수업: ${resData.lessonName}`);
-        if (isPendingFlow) logParts.push('(승인 대기)');
-        await addComment(key, logParts.join(' · '), { isLog: true });
         if (isPendingFlow) {
+            // 같은 활동단이 이미 이 시간대에 신청해둔 경우 중복 방지
+            const dup = (S.requests[key] || []).find(r => r.teamId === team.id);
+            if (dup) throw new Error('이미 신청한 시간대입니다.');
+            await dbInsert('reservation_requests', requestRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            await addActivityLog('예약_신청', `${S.activeDay} ${hour} ${room}`, null, resData);
             showToast(`${resData.teamName} 예약 신청 완료! 담당자 승인 후 확정됩니다.`, 'info');
         } else {
+            const existing = await dbGet('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay });
+            if (existing) throw new Error('이미 예약된 시간대입니다.');
+            if ((S.requests[key] || []).length) throw new Error('이 시간대는 승인 대기 중인 신청이 있습니다.');
+            await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            await addActivityLog('예약_생성', `${S.activeDay} ${hour} ${room}`, null, resData);
+            const logParts = [`[예약 신청] ${resData.teamName}`];
+            if (coTeamIds.length) logParts.push(`연합활동 ${coTeamIds.length + 1}개 동아리`);
+            if (resData.userName) logParts.push(`담당: ${resData.userName}`);
+            if (resData.lessonName && resData.lessonName !== team.name) logParts.push(`수업: ${resData.lessonName}`);
+            await addComment(key, logParts.join(' · '), { isLog: true });
             notifyTeamLead(team.id, '새 예약', `${S.activeDay} ${hour} ${room}`);
             showToast(`${resData.teamName} 예약 완료!`, 'success');
             syncGoogleSheets('reserve', S.activeDay, hour, room, resData.teamName, S.currentUser.displayName, resData.note);
@@ -473,23 +501,121 @@ async function showRangeReserveModal(preHour = null, preRoom = null) {
     if (!team) return;
     const hours = [];
     for (let h = startH; h < endH; h++) hours.push(`${String(h).padStart(2,'0')}:00`);
-    // FEATURES.reservationApproval 이 false 면 승인 단계 없이 즉시 확정된다.
-    const isPendingFlow = FEATURES.reservationApproval && !isAdmin();
+    // S.reservationApproval 이 켜져 있으면(관리자 제외) 신청 → reservation_requests 대기열.
+    const isPendingFlow = S.reservationApproval && !isAdmin();
     const coTeamIds = data.coTeamIds || [];
     const teamLabel = composeTeamName(team, coTeamIds);
+    // 하위부서 표시: 팀이 '하위부서로 예약' 모드일 때만 본인 부서를 붙인다.
+    const department = (team.deptConfig?.reserveByDept && S.currentUser.department) ? S.currentUser.department : '';
     const skipped = [];
     for (const hour of hours) {
         const key = `${hour}-${room}`.replace(/\//g, '_');
         if (S.reservations[key]) { skipped.push(hour); continue; }
-        const resData = { teamId: team.id, teamName: teamLabel, coTeamIds, userName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', room, hour };
-        await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
-        await addActivityLog('예약_등록', `${S.activeDay} ${hour} ${room}`, null, resData);
-        if (!isPendingFlow) syncGoogleSheets('reserve', S.activeDay, hour, room, teamLabel, userName || S.currentUser.displayName, note);
+        const resData = { teamId: team.id, teamName: teamLabel, coTeamIds, userName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', department, room, hour };
+        if (isPendingFlow) {
+            const dup = (S.requests[key] || []).find(r => r.teamId === team.id);
+            if (dup) { skipped.push(hour); continue; }
+            await dbInsert('reservation_requests', requestRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            await addActivityLog('예약_신청', `${S.activeDay} ${hour} ${room}`, null, resData);
+        } else {
+            await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            await addActivityLog('예약_등록', `${S.activeDay} ${hour} ${room}`, null, resData);
+            syncGoogleSheets('reserve', S.activeDay, hour, room, teamLabel, userName || S.currentUser.displayName, note);
+        }
     }
-    if (skipped.length > 0) showToast(`${hours.length - skipped.length}개 등록, ${skipped.length}개 건너뜀 (이미 예약됨)${isPendingFlow ? ' — 담당자 승인 후 확정됩니다.' : ''}`, 'info');
-    else showToast(isPendingFlow ? `${hours.length}개 시간대 예약 신청 완료! 담당자 승인 후 확정됩니다.` : `${hours.length}개 시간대 예약 완료.`, 'success');
-    if (!isPendingFlow) notifyTeamLead(team.id, '범위 예약', `${S.activeDay} ${hours[0]}~${HOURS[HOURS.indexOf(hours[hours.length-1])+1]||''} ${room}`);
+    if (isPendingFlow) {
+        showToast(`${hours.length - skipped.length}개 시간대 예약 신청 완료! 담당자 승인 후 확정됩니다.`, 'success');
+    } else {
+        if (skipped.length > 0) showToast(`${hours.length - skipped.length}개 등록, ${skipped.length}개 건너뜀 (이미 예약됨)`, 'info');
+        else showToast(`${hours.length}개 시간대 예약 완료.`, 'success');
+        notifyTeamLead(team.id, '범위 예약', `${S.activeDay} ${hours[0]}~${HOURS[HOURS.indexOf(hours[hours.length-1])+1]||''} ${room}`);
+    }
 }
 window.showRangeReserveModal = showRangeReserveModal;
 
-export { openBookingModal, makeReservation, openCancelReservationModal, cancelReservation, updateReservationDetails, addComment, notifyTeamLead, showRangeReserveModal };
+// ==================== APPROVAL QUEUE (reservation_requests) ====================
+function keyToHourRoom(key) {
+    const parts = (key || '').split('-');
+    return { hour: parts[0] || '', room: parts.slice(1).join('-').replace(/_/g, '/') };
+}
+
+// 요청자에게 승인/거절 결정 알림 (notifications + OneSignal)
+function notifyRequestDecision(req, decision) {
+    const label = decision === 'approved' ? '승인' : '거절';
+    const { hour, room } = keyToHourRoom(req.key);
+    const message = `[유스나루 예약] ${req.team_name} 신청이 ${label}되었습니다. (${req.day_id} ${hour} ${room})`;
+    dbInsert('notifications', {
+        notif_type: 'reservation',
+        to_user_id: req.user_id,
+        from_user_id: S.currentUser?.id || '',
+        from_user_name: S.currentUser?.displayName || '관리자',
+        message: message.slice(0, 200),
+        is_read: false,
+        data: { type: 'approval_decision', decision, key: req.key, weekId: req.week_id, dayId: req.day_id },
+    }).catch(() => {});
+    if (req.user_id) {
+        window.sendOnesignalPush && sendOnesignalPush([req.user_id], '[유스나루] 예약 승인 결과', `${req.team_name} ${label}`);
+    }
+}
+
+// 관리자가 대기열 요청 하나를 '승인' → reservations 확정 1행 + 같은 슬롯의 나머지 pending 은 자동 거절.
+// 슬롯당 1팀만 확정되도록 강제하고, 모든 결정(승인 1건 + 거절 N건)을 로그와 알림으로 남긴다.
+async function approveRequest(requestId) {
+    const req = await dbGet('reservation_requests', { id: requestId });
+    if (!req) { showToast('요청을 찾을 수 없습니다.', 'error'); return; }
+    if (req.status !== 'pending') { showToast('이미 처리된 요청입니다.', 'error'); return; }
+    const adminName = S.currentUser?.displayName || '관리자';
+    const { hour, room } = keyToHourRoom(req.key);
+
+    const resData = {
+        teamId: req.team_id, teamName: req.team_name, userId: req.user_id, userName: req.user_name,
+        coTeamIds: req.co_team_ids || [], lessonName: req.lesson_name || '', note: req.note || '',
+        memo: req.memo || '', department: req.department || '', status: 'approved', approvedBy: adminName,
+    };
+    const existing = await dbGet('reservations', { key: req.key, week_id: req.week_id, day_id: req.day_id });
+    if (existing) await dbUpdate('reservations', { key: req.key, week_id: req.week_id, day_id: req.day_id }, resRowPayload(resData, req.week_id, req.day_id, req.key));
+    else await dbInsert('reservations', resRowPayload(resData, req.week_id, req.day_id, req.key));
+
+    // 이 요청 → approved
+    await dbUpdate('reservation_requests', { id: requestId }, { status: 'approved', decided_by: adminName, decided_at: new Date().toISOString() });
+    // 같은 슬롯의 다른 pending → rejected (슬롯당 1팀 보장)
+    const siblings = await dbGetMany('reservation_requests', { key: req.key, week_id: req.week_id, day_id: req.day_id });
+    const others = (siblings || []).filter(r => r.id !== requestId && r.status === 'pending');
+    for (const other of others) {
+        await dbUpdate('reservation_requests', { id: other.id }, { status: 'rejected', decided_by: adminName, decided_at: new Date().toISOString() });
+    }
+
+    // 로그: 승인 1건 + 거절 N건 전부 기록
+    await addActivityLog('예약_승인', `${req.day_id} ${hour} ${room}`, req, { status: 'approved', teamName: req.team_name });
+    for (const other of others) {
+        await addActivityLog('예약_거절', `${other.day_id} ${other.key}`, other, { status: 'rejected', teamName: other.team_name });
+    }
+    await addComment(req.key, `[예약 승인] ${req.team_name}`, { isLog: true });
+
+    notifyRequestDecision(req, 'approved');
+    for (const other of others) notifyRequestDecision(other, 'rejected');
+
+    showToast(`${req.team_name} 승인 완료${others.length ? ` · ${others.length}건 자동 거절` : ''}`, 'success');
+}
+
+async function rejectRequest(requestId) {
+    const req = await dbGet('reservation_requests', { id: requestId });
+    if (!req) { showToast('요청을 찾을 수 없습니다.', 'error'); return; }
+    if (req.status !== 'pending') { showToast('이미 처리된 요청입니다.', 'error'); return; }
+    const adminName = S.currentUser?.displayName || '관리자';
+    await dbUpdate('reservation_requests', { id: requestId }, { status: 'rejected', decided_by: adminName, decided_at: new Date().toISOString() });
+    await addActivityLog('예약_거절', `${req.day_id} ${req.key}`, req, { status: 'rejected', teamName: req.team_name });
+    notifyRequestDecision(req, 'rejected');
+    showToast(`${req.team_name} 거절 완료`, 'success');
+}
+
+// 일반 사용자가 본인 신청을 취소
+async function cancelRequest(requestId) {
+    const req = await dbGet('reservation_requests', { id: requestId });
+    if (!req) { showToast('요청을 찾을 수 없습니다.', 'error'); return; }
+    await dbUpdate('reservation_requests', { id: requestId }, { status: 'cancelled' });
+    await addActivityLog('예약_신청취소', `${req.day_id} ${req.key}`, req, { status: 'cancelled' });
+    showToast('신청을 취소했습니다.', 'info');
+}
+
+export { openBookingModal, makeReservation, openCancelReservationModal, cancelReservation, updateReservationDetails, addComment, notifyTeamLead, showRangeReserveModal, approveRequest, rejectRequest, cancelRequest, notifyRequestDecision };
