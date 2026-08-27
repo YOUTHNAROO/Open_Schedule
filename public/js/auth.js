@@ -4,7 +4,6 @@ import { app, auth, db, doc, getDoc, initializeApp, getAuth, deleteApp,
     reauthenticateWithCredential, updatePassword } from './firebase.js';
 import { supabase, dbGet, dbInsert, dbUpdate, dbDelete } from './supabase.js';
 import S from './state.js';
-import { FEATURES } from './constants.js';
 import { esc, isAdmin, formatPhone, koErr } from './utils.js';
 import { hashAnswer, encryptPassword, decryptPassword } from './crypto.js';
 import { showToast, showModal, hideModal, showConfirm } from './ui.js';
@@ -175,9 +174,9 @@ async function applyRegInvite() {
     refreshRegDisplayName();
 }
 
-// FEATURES.inviteCodeRequired === false 일 때 초대코드 UI 숨김 + 오픈 가입 모드
+// S.inviteCodeRequired === false 일 때 초대코드 UI 숨김 + 오픈 가입 모드 (런타임 토글 반영)
 function configureRegistrationForm() {
-    const inviteRequired = FEATURES.inviteCodeRequired !== false;
+    const inviteRequired = S.inviteCodeRequired !== false;
     const inviteWrap = document.getElementById('reg-invite-wrap');
     const inviteInput = document.getElementById('reg-invite');
     const hint = document.getElementById('reg-dispname-hint');
@@ -207,7 +206,7 @@ function _setupRegFormListeners() {
     let inviteTimer = null;
     form.addEventListener('input', (e) => {
         const id = e.target?.id;
-        if (id === 'reg-invite' && FEATURES.inviteCodeRequired !== false) {
+        if (id === 'reg-invite' && S.inviteCodeRequired !== false) {
             clearTimeout(inviteTimer);
             inviteTimer = setTimeout(() => { applyRegInvite(); }, 350);
         } else if (id === 'reg-name' || id === 'reg-dept-input') {
@@ -257,7 +256,7 @@ async function reclaimDormantAccount({ code, username, password }) {
 
 async function handleRegister(e) {
     e.preventDefault();
-    const inviteRequired = FEATURES.inviteCodeRequired !== false;
+    const inviteRequired = S.inviteCodeRequired !== false;
     const username   = document.getElementById('reg-username')?.value.trim().toLowerCase();
     const realName   = document.getElementById('reg-name')?.value.trim();
     const password   = document.getElementById('reg-password')?.value;

@@ -17,15 +17,23 @@ import { openArchiveViewer, loadArchiveData, exportCurrentExcel } from './archiv
 import { weeklyReset } from './fixed.js';
 
 // ==================== INIT ====================
-// 런타임 설정(app_settings) 로드: 예약 승인 on/off 등.
+// 런타임 설정(app_settings) 로드: 예약 승인 on/off, 초대코드 필수 on/off.
 async function loadAppSettings() {
     try {
-        const row = await dbGet('app_settings', { key: 'reservation_approval' });
-        if (row && row.value && typeof row.value.enabled === 'boolean') {
-            S.reservationApproval = row.value.enabled;
+        const [approvalRow, inviteRow] = await Promise.all([
+            dbGet('app_settings', { key: 'reservation_approval' }),
+            dbGet('app_settings', { key: 'invite_code_required' }),
+        ]);
+        if (approvalRow && approvalRow.value && typeof approvalRow.value.enabled === 'boolean') {
+            S.reservationApproval = approvalRow.value.enabled;
         }
+        if (inviteRow && inviteRow.value && typeof inviteRow.value.enabled === 'boolean') {
+            S.inviteCodeRequired = inviteRow.value.enabled;
+        }
+        // 초대코드 필수 여부에 따라 회원가입 폼 재구성(초대코드 입력란 노출/숨김).
+        configureRegistrationForm();
     } catch (e) {
-        // 테이블 미생성 등 실패 시 state.js 기본값(FEATURES.reservationApproval) 유지
+        // 테이블 미생성 등 실패 시 state.js 기본값(FEATURES) 유지
     }
 }
 
@@ -44,6 +52,9 @@ async function initApp() {
     setupFixedForm();
     setupSimpleMode();
     configureRegistrationForm();
+    // 런타임 설정(app_settings)을 인증 상태와 무관하게 부팅 시 로드:
+    // 비로그인 방문자가 회원가입 폼을 볼 때도 초대코드 필수 토글이 반영되도록.
+    loadAppSettings();
 
     // Event listeners
     document.getElementById('login-form')?.addEventListener('submit', handleLoginSubmit);

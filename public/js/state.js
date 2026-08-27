@@ -39,6 +39,8 @@ const S = {
     unsubRequests: null,
     // 예약 승인 on/off (부팅 시 app_settings 값으로 덮어씀. FEATURES.reservationApproval 은 기본값)
     reservationApproval: FEATURES.reservationApproval,
+    // 초대코드 필수 on/off (부팅 시 app_settings 값으로 덮어씀. FEATURES.inviteCodeRequired 은 기본값)
+    inviteCodeRequired: FEATURES.inviteCodeRequired,
     // 계정별 교실 즐겨찾기 (app_users.data.favoriteRooms 에 영속)
     favoriteRooms: [],
     roomFilter: 'all',      // 'all' | 'fav' — 데스크톱 시간표 열 필터

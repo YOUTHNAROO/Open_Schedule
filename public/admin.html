@@ -114,8 +114,10 @@
     let clientIP = '알 수 없음';
     let logPage = { login: 1, activity: 1 };
     const PAGE_SIZE = 20;
-    // 예약 승인 on/off 런타임 설정(app_settings). 부팅 시 FEATURES 기본값, loadApprovalSetting() 이 덮어씀.
+    // 예약 승인 on/off · 초대코드 필수 on/off 런타임 설정(app_settings).
+    // 부팅 시 FEATURES 기본값, loadAppSettings() 이 덮어씀.
     let approvalEnabled = FEATURES.reservationApproval;
+    let inviteRequired = FEATURES.inviteCodeRequired !== false;
 
     // ========== DEMO DATA ==========
     const DEMO_USERS_PLAIN = [
@@ -644,22 +646,35 @@
         .subscribe();
     }
 
-    // 런타임 승인 on/off 설정 로드. app_settings.key='reservation_approval', value={enabled:bool}.
-    async function loadApprovalSetting() {
+    // 런타임 설정 로드: 예약 승인 on/off + 초대코드 필수 on/off (app_settings).
+    async function loadAppSettings() {
       try {
-        const row = await dbGet('app_settings', { key: 'reservation_approval' });
-        if (row?.value && typeof row.value.enabled === 'boolean') approvalEnabled = row.value.enabled;
+        const [approvalRow, inviteRow] = await Promise.all([
+          dbGet('app_settings', { key: 'reservation_approval' }),
+          dbGet('app_settings', { key: 'invite_code_required' }),
+        ]);
+        if (approvalRow?.value && typeof approvalRow.value.enabled === 'boolean') approvalEnabled = approvalRow.value.enabled;
+        if (inviteRow?.value && typeof inviteRow.value.enabled === 'boolean') inviteRequired = inviteRow.value.enabled;
       } catch (e) { /* 기본값(FEATURES) 유지 */ }
     }
-    async function setApprovalEnabled(enabled) {
+    async function upsertAppSetting(key, value) {
       const adminName = currentUser?.displayName || currentUser?.username || '관리자';
-      const value = { enabled: !!enabled };
       const now = new Date().toISOString();
-      const existing = await dbGet('app_settings', { key: 'reservation_approval' });
-      if (existing) await dbUpdate('app_settings', { key: 'reservation_approval' }, { value, updated_at: now, updated_by: adminName });
-      else await dbInsert('app_settings', { key: 'reservation_approval', value, updated_at: now, updated_by: adminName });
+      const existing = await dbGet('app_settings', { key });
+      if (existing) await dbUpdate('app_settings', { key }, { value, updated_at: now, updated_by: adminName });
+      else await dbInsert('app_settings', { key, value, updated_at: now, updated_by: adminName });
+    }
+    async function setApprovalEnabled(enabled) {
       approvalEnabled = !!enabled;
+      await upsertAppSetting('reservation_approval', { enabled: approvalEnabled });
       await addActivityLog('설정_변경', `예약 승인 ${approvalEnabled ? '켜짐' : '꺼짐'}`, null, { enabled: approvalEnabled });
+    }
+    async function setInviteRequired(enabled) {
+      inviteRequired = !!enabled;
+      await upsertAppSetting('invite_code_required', { enabled: inviteRequired });
+      await addActivityLog('설정_변경', `초대코드 필수 ${inviteRequired ? '켜짐' : '꺼짐'}`, null, { enabled: inviteRequired });
+      // 초대코드 탭의 안내 배너(비활성 안내)도 즉시 갱신.
+      if (activeTab === 'invite-codes') renderInviteCodes();
     }
 
     // 승인 대기 신청 조회: reservations가 아니라 reservation_requests(다중 신청 대기열)에서 status='pending'만.
@@ -812,10 +827,9 @@
       return Array.from(crypto.getRandomValues(new Uint8Array(8))).map(b => chars[b % chars.length]).join('');
     }
 
-    // FEATURES.inviteCodeRequired === false 면 초대코드 메뉴를 숨긴다. (기능 코드는 그대로 보존)
+    // 초대코드 네비게이션은 항상 노출한다(토글로 기능만 껐다 켠다).
     function applyFeatureFlagsToNav() {
-      if (FEATURES.inviteCodeRequired !== false) return;
-      document.querySelectorAll('[data-tab="invite-codes"]').forEach(btn => btn.classList.add('hidden'));
+      document.querySelectorAll('[data-tab="invite-codes"]').forEach(btn => btn.classList.remove('hidden'));
     }
 
     async function renderInviteCodes() {
@@ -823,11 +837,11 @@
       if (!panel) return;
       panel.innerHTML = `<div class="text-center py-16 text-slate-400"><div class="w-8 h-8 border-4 border-slate-200 border-t-teal-500 rounded-full animate-spin mx-auto mb-4"></div>로딩 중...</div>`;
 
-      const disabledBanner = FEATURES.inviteCodeRequired === false ? `
+      const disabledBanner = inviteRequired ? '' : `
         <div class="mx-4 mt-4 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
           <p class="text-sm font-bold text-amber-800">초대코드 기능이 비활성화되어 있습니다</p>
           <p class="text-xs text-amber-600 mt-1">현재는 초대코드 없이 누구나 회원가입할 수 있습니다. 아래 목록은 기존 발급 내역이며, 신규 가입에는 사용되지 않습니다.</p>
-        </div>` : '';
+        </div>`;
 
       // 초대코드는 Supabase invite_codes가 단일 출처(등록 흐름 auth.js가 여기서 읽음). snake_case→camelCase 매핑.
       const icRows = await dbGetMany('invite_codes', {}, { orderBy: 'created_at', asc: false, limit: 100 });
@@ -1025,15 +1039,26 @@
         slotGroups.push(...map.values());
       }
 
-      const approvalToggle = `
-    <div class="mb-6 bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center justify-between gap-4">
-      <div>
-        <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="shield-check" class="w-4 h-4 text-teal-500"></i> 예약 승인</h3>
-        <p class="text-xs text-slate-500 mt-0.5">${approvalEnabled ? '현재: 신청 후 관리자 승인이 필요합니다.' : '현재: 신청 즉시 확정됩니다.'}</p>
+      const settingsSection = `
+    <div class="mb-6 grid grid-cols-1 lg:grid-cols-2 gap-4">
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center justify-between gap-4">
+        <div>
+          <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="shield-check" class="w-4 h-4 text-teal-500"></i> 예약 승인</h3>
+          <p class="text-xs text-slate-500 mt-0.5">${approvalEnabled ? '현재: 신청 후 관리자 승인이 필요합니다.' : '현재: 신청 즉시 확정됩니다.'}</p>
+        </div>
+        <button id="approval-toggle-btn" class="relative shrink-0 w-14 h-8 rounded-full transition-colors ${approvalEnabled ? 'bg-teal-500' : 'bg-slate-300'}">
+          <span class="absolute top-1 left-1 w-6 h-6 bg-white rounded-full shadow transition-transform ${approvalEnabled ? 'translate-x-6' : ''}"></span>
+        </button>
       </div>
-      <button id="approval-toggle-btn" class="relative shrink-0 w-14 h-8 rounded-full transition-colors ${approvalEnabled ? 'bg-teal-500' : 'bg-slate-300'}">
-        <span class="absolute top-1 left-1 w-6 h-6 bg-white rounded-full shadow transition-transform ${approvalEnabled ? 'translate-x-6' : ''}"></span>
-      </button>
+      <div class="bg-white rounded-2xl border border-slate-200 shadow-sm p-5 flex items-center justify-between gap-4">
+        <div>
+          <h3 class="font-bold text-slate-800 flex items-center gap-2"><i data-lucide="ticket" class="w-4 h-4 text-indigo-500"></i> 초대코드 필수</h3>
+          <p class="text-xs text-slate-500 mt-0.5">${inviteRequired ? '현재: 초대코드가 있어야 회원가입할 수 있습니다.' : '현재: 초대코드 없이 누구나 가입할 수 있습니다.'}</p>
+        </div>
+        <button id="invite-toggle-btn" class="relative shrink-0 w-14 h-8 rounded-full transition-colors ${inviteRequired ? 'bg-indigo-500' : 'bg-slate-300'}">
+          <span class="absolute top-1 left-1 w-6 h-6 bg-white rounded-full shadow transition-transform ${inviteRequired ? 'translate-x-6' : ''}"></span>
+        </button>
+      </div>
     </div>`;
 
       const pendingSection = slotGroups.length === 0 ? '' : `
@@ -1075,7 +1100,7 @@
     </div>`;
 
       panel.innerHTML = `
-    ${approvalToggle}
+    ${settingsSection}
     ${pendingSection}
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
       <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-sm flex items-center gap-4">
@@ -1155,6 +1180,11 @@
       // 승인 on/off 토글.
       document.getElementById('approval-toggle-btn')?.addEventListener('click', async () => {
         await setApprovalEnabled(!approvalEnabled);
+        await renderDashboard();
+      });
+      // 초대코드 필수 on/off 토글.
+      document.getElementById('invite-toggle-btn')?.addEventListener('click', async () => {
+        await setInviteRequired(!inviteRequired);
         await renderDashboard();
       });
       // 일괄(선택) 승인: 라디오로 슬롯당 1개 선택된 요청만 순회 승인.
@@ -2227,7 +2257,7 @@
               };
               hideModal('login-modal');
               await loadTeams();
-              await loadApprovalSetting();
+              await loadAppSettings();
               updateHeader();
               setActiveTab('dashboard');
               setupAdminRealtime();
