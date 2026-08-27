@@ -71,3 +71,9 @@ create table if not exists public.app_settings (
 -- 8) 확정 예약에 하위부서 표시 컬럼 추가
 alter table public.reservations
   add column if not exists department text;
+
+-- 9) 새 테이블은 기존 테이블과 동일하게 RLS 비활성(anon 키로 전면 접근).
+--    RLS가 켜져 있으면 .insert().select().single()이 INSERT는 성공해도 SELECT 응답을
+--    읽지 못해 '권한이 없습니다' 오류를 던지는 문제가 생긴다. 멱등(이미 꺼져 있으면 no-op).
+alter table public.reservation_requests disable row level security;
+alter table public.app_settings disable row level security;

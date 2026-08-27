@@ -660,19 +660,35 @@
     async function upsertAppSetting(key, value) {
       const adminName = currentUser?.displayName || currentUser?.username || '관리자';
       const now = new Date().toISOString();
-      const existing = await dbGet('app_settings', { key });
-      if (existing) await dbUpdate('app_settings', { key }, { value, updated_at: now, updated_by: adminName });
-      else await dbInsert('app_settings', { key, value, updated_at: now, updated_by: adminName });
+      const row = { key, value, updated_at: now, updated_by: adminName };
+      // PK(key) 기준 upsert. .select() 없이 쓰기만 수행한다.
+      // dbInsert의 .insert().select().single()은 INSERT 자체는 성공해도 RLS SELECT 정책이
+      // 없으면 응답을 읽지 못해 '권한이 없습니다' 오류를 던지면서도 값은 저장되는 문제가 있어서,
+      // 쓰기 결과만 검증하도록 raw upsert를 쓴다.
+      const { error } = await supabase.from('app_settings').upsert(row);
+      if (error) throw error;
     }
     async function setApprovalEnabled(enabled) {
+      const prev = approvalEnabled;
       approvalEnabled = !!enabled;
-      await upsertAppSetting('reservation_approval', { enabled: approvalEnabled });
-      await addActivityLog('설정_변경', `예약 승인 ${approvalEnabled ? '켜짐' : '꺼짐'}`, null, { enabled: approvalEnabled });
+      try {
+        await upsertAppSetting('reservation_approval', { enabled: approvalEnabled });
+        await addActivityLog('설정_변경', `예약 승인 ${approvalEnabled ? '켜짐' : '꺼짐'}`, null, { enabled: approvalEnabled });
+      } catch (e) {
+        approvalEnabled = prev; // 실패 시 UI 상태를 되돌린다.
+        throw e;
+      }
     }
     async function setInviteRequired(enabled) {
+      const prev = inviteRequired;
       inviteRequired = !!enabled;
-      await upsertAppSetting('invite_code_required', { enabled: inviteRequired });
-      await addActivityLog('설정_변경', `초대코드 필수 ${inviteRequired ? '켜짐' : '꺼짐'}`, null, { enabled: inviteRequired });
+      try {
+        await upsertAppSetting('invite_code_required', { enabled: inviteRequired });
+        await addActivityLog('설정_변경', `초대코드 필수 ${inviteRequired ? '켜짐' : '꺼짐'}`, null, { enabled: inviteRequired });
+      } catch (e) {
+        inviteRequired = prev; // 실패 시 UI 상태를 되돌린다.
+        throw e;
+      }
       // 초대코드 탭의 안내 배너(비활성 안내)도 즉시 갱신.
       if (activeTab === 'invite-codes') renderInviteCodes();
     }
@@ -1179,13 +1195,25 @@
     </div>`;
       // 승인 on/off 토글.
       document.getElementById('approval-toggle-btn')?.addEventListener('click', async () => {
-        await setApprovalEnabled(!approvalEnabled);
-        await renderDashboard();
+        try {
+          await setApprovalEnabled(!approvalEnabled);
+          await renderDashboard();
+          showToast(`예약 승인 ${approvalEnabled ? '켜짐' : '꺼짐'}`, 'success');
+        } catch (e) {
+          await renderDashboard();
+          showToast(koErr(e), 'error');
+        }
       });
       // 초대코드 필수 on/off 토글.
       document.getElementById('invite-toggle-btn')?.addEventListener('click', async () => {
-        await setInviteRequired(!inviteRequired);
-        await renderDashboard();
+        try {
+          await setInviteRequired(!inviteRequired);
+          await renderDashboard();
+          showToast(`초대코드 필수 ${inviteRequired ? '켜짐' : '꺼짐'}`, 'success');
+        } catch (e) {
+          await renderDashboard();
+          showToast(koErr(e), 'error');
+        }
       });
       // 일괄(선택) 승인: 라디오로 슬롯당 1개 선택된 요청만 순회 승인.
       document.getElementById('batch-approve-btn')?.addEventListener('click', async (e) => {
