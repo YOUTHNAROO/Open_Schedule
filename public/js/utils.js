@@ -15,6 +15,13 @@ function getTeam(teamId) {
     return S.TEAMS.find(t => t.id === teamId);
 }
 
+function getTeamLeaderName(team) {
+    const ids = team?.leaderIds || (team?.leaderId ? [team.leaderId] : []);
+    if (!ids.length) return '';
+    const leader = (S.USERS_CACHE || []).find(u => ids.includes(u.id));
+    return leader?.displayName || leader?.username || '';
+}
+
 function isAdmin() {
     return S.currentUser && (S.currentUser.role === 'superadmin' || S.currentUser.role === 'admin');
 }
@@ -121,4 +128,4 @@ function koErr(e) {
     return '오류가 발생했습니다. 잠시 후 다시 시도해주세요.';
 }
 
-export { getWeekId, getTeam, isAdmin, esc, isValidHexColor, normalizeColor, getTextColorForBg, getWeekDateRange, getWeeksInMonth, formatWeekLabel, formatPhone, koErr };
+export { getWeekId, getTeam, getTeamLeaderName, isAdmin, esc, isValidHexColor, normalizeColor, getTextColorForBg, getWeekDateRange, getWeeksInMonth, formatWeekLabel, formatPhone, koErr };

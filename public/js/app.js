@@ -182,6 +182,8 @@ async function initApp() {
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
                         department: (userRow.data && userRow.data.department) || '',
+                        reserveDept: !!(userRow.data && userRow.data.reserveDept),
+                        deptMode: (userRow.data && userRow.data.deptMode) || 'team',
                     };
                     // 교실 즐겨찾기(app_users.data.favoriteRooms)를 메모리로 주입
                     loadFavorites(userRow);

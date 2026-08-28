@@ -77,3 +77,6 @@ alter table public.reservations
 --    읽지 못해 '권한이 없습니다' 오류를 던지는 문제가 생긴다. 멱등(이미 꺼져 있으면 no-op).
 alter table public.reservation_requests disable row level security;
 alter table public.app_settings disable row level security;
+
+-- 운영 체크:
+-- app_settings 토글 저장이 권한 오류(42501)로 막히면 위 한 줄이 실제 배포 DB에 적용되지 않은 상태다.

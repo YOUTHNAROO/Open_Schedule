@@ -40,9 +40,14 @@
             serviceWorkerPath: '/OneSignalSDKWorker.js',
             allowLocalhostAsSecureOrigin: true,
             notifyButton: { enable: false },
-            // 자동 슬라이드다운(OneSignal 브랜드 오버레이) 비활성화 —
-            // 사용자가 직접 '허용' 버튼을 눌렀을 때만 브라우저 네이티브 권한창을 띄운다(js/push.js).
-            autoResubscribe: true,
+            // OneSignal 이 스스로 띄우는 영어 프롬프트(슬라이드다운/네이티브 자동요청)를 전부 끈다.
+            // 알림 권한은 오직 우리 자체 한국어 모달에서 '알림 켜기'를 눌렀을 때만 요청한다(js/push.js).
+            autoResubscribe: false,
+            autoRegister: false,
+            promptOptions: {
+              slidedown: { prompts: [] },
+              native: { enabled: false, autoPrompt: false },
+            },
           });
           window.__osPushOk = true;
         } catch(e) {

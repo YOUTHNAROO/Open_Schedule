@@ -12,11 +12,19 @@ function initOneSignal() {
     });
 }
 
-// 자체 한국어 안내 모달을 먼저 띄우고, '받기' 클릭 시에만 브라우저 네이티브 권한창 호출.
-// OneSignal 자체 프롬프트/슬라이드다운(영어·스캠 느낌)은 일절 사용하지 않는다.
+// 자체 한국어 안내 모달을 먼저 띄우고, '알림 켜기' 클릭 시에만 브라우저 권한창 호출.
+// OneSignal 자체 프롬프트/슬라이드다운(영어·스팸 느낌)은 index.html 의 init 옵션에서 전부 꺼 둔다.
 function promptPushPermission() {
     if (!window.__osPushOk) {
         showToast('지금은 알림을 켤 수 없어요. 페이지를 새로고침한 뒤 다시 시도해주세요.', 'error');
+        return;
+    }
+    // 이미 허용/차단이 확정된 상태라면 권한창을 다시 띄워봐야 아무 일도 일어나지 않는다.
+    // 사용자에게 현재 상태를 한국어로 알려주고 끝낸다.
+    const perm = (typeof Notification !== 'undefined') ? Notification.permission : 'denied';
+    if (perm === 'granted') { showToast('이미 알림이 켜져 있어요.', 'info'); return; }
+    if (perm === 'denied') {
+        showToast('브라우저에서 알림이 차단돼 있어요. 주소창의 자물쇠 아이콘 → 알림 → 허용으로 바꿀 수 있어요.', 'error');
         return;
     }
     const modal = document.getElementById('push-permission-modal');

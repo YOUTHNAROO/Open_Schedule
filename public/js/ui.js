@@ -148,6 +148,7 @@ function buildMergedReservations(dayRaw, dayFixedList) {
             const key = `${h}-${fs.room}`.replace(/\//g, '_');
             merged[key] = {
                 teamId: fs.teamId,
+                teamKey: fs.teamKey || fs.teamId,
                 teamName: fs.teamName,
                 userName: '고정 일정',
                 userId: 'system',

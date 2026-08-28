@@ -1,7 +1,7 @@
 import { supabase, dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany } from './supabase.js';
 import S from './state.js';
 import { HOURS, ALL_ROOMS, DAYS, FEATURES } from './constants.js';
-import { esc, getTeam, isAdmin, koErr } from './utils.js';
+import { esc, getTeam, getTeamLeaderName, isAdmin, koErr } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, expandHourRange, setupPersonTagInput, setupTagInput } from './ui.js';
 import { addActivityLog } from './logging.js';
 import { syncGoogleSheets } from './sheets.js';
@@ -35,6 +35,9 @@ function resRowPayload(resData, weekId, dayId, key) {
         sheet_owner: resData.sheetOwner || '',
         updated_by: resData.updatedBy || '',
         department: resData.department || '',
+        dept_mode: resData.deptMode || 'team',
+        applicant_name: resData.applicantName || resData.userName || '',
+        leader_name: resData.leaderName || resData.userName || '',
     };
 }
 
@@ -49,6 +52,9 @@ function requestRowPayload(reqData, weekId, dayId, key) {
         user_id: reqData.userId,
         user_name: reqData.userName,
         department: reqData.department || '',
+        dept_mode: reqData.deptMode || 'team',
+        applicant_name: reqData.applicantName || reqData.userName || '',
+        leader_name: reqData.leaderName || reqData.userName || '',
         co_team_ids: reqData.coTeamIds || [],
         lesson_name: reqData.lessonName || '',
         note: reqData.note || '',
@@ -171,10 +177,18 @@ function wireCoTeamUI() {
 
 // 연합활동이면 team_name 을 "주최 + 참여1 + 참여2" 로 만든다.
 // 시트/엑셀/아카이브가 team_name 만 읽으므로 이 표기를 유지해야 호환된다.
-function composeTeamName(hostTeam, coTeamIds) {
-    if (!coTeamIds || !coTeamIds.length) return hostTeam.name;
+function composeTeamName(hostTeam, coTeamIds, department = '', { reserveByDept = false, deptMode = 'team' } = {}) {
+    const hostLabel = department && reserveByDept ? `${hostTeam.name}/${department}` : hostTeam.name;
+    const label = deptMode === 'dept' && department ? `${hostTeam.name}/${department}` : hostLabel;
+    if (!coTeamIds || !coTeamIds.length) return label;
     const names = coTeamIds.map(id => getTeam(id)?.name).filter(Boolean);
-    return [hostTeam.name, ...names].join(' + ');
+    return [label, ...names].join(' + ');
+}
+
+function composeTeamKey(hostTeam, coTeamIds, department = '', { reserveByDept = false, deptMode = 'team' } = {}) {
+    const hostKey = deptMode === 'dept' && department ? `${hostTeam.id}__${department}` : (department && reserveByDept ? `${hostTeam.id}__${department}` : hostTeam.id);
+    if (!coTeamIds || !coTeamIds.length) return hostKey;
+    return [hostKey, ...coTeamIds].join('+');
 }
 
 // ==================== RESERVATIONS ====================
@@ -219,6 +233,7 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
                 lessonInput.classList.remove('bg-slate-50', 'text-slate-400', 'cursor-not-allowed');
             }
         }
+        // 모달 재사용 시 이전 값이 남지 않도록 둘 다 매번 초기화한다.
         if (reasonInput) reasonInput.value = '';
         if (memoInput) memoInput.value = '';
 
@@ -234,6 +249,7 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
         const getResult = () => ({
             lessonName: lessonInput?.value.trim().slice(0, 30) || '',
             userName: personInput?.value.trim().slice(0, 20) || (S.currentUser?.displayName || ''),
+            // 예약사유(bm-reason)는 note, 메모(bm-memo)는 memo로 명확히 분리한다.
             note: reasonInput?.value.trim().slice(0, 50) || '',
             memo: memoInput?.value.trim().slice(0, 100) || '',
             coTeamIds: getCoTeamIds(),
@@ -266,22 +282,36 @@ async function makeReservation(hour, room) {
 
     const bookingData = await openBookingModal({ hour, room });
     if (bookingData === null) return;
+    const leaderName = getTeamLeaderName(team);
+    const applicantName = bookingData.userName || S.currentUser.displayName;
+    const displayUserName = leaderName || applicantName;
+    const displayLeaderName = leaderName || '';
 
     // S.reservationApproval 이 켜져 있으면(관리자 제외) 신청 → reservation_requests 대기열.
     const isPendingFlow = S.reservationApproval && !isAdmin();
     const coTeamIds = bookingData.coTeamIds || [];
     // 하위부서 표시: 팀이 '하위부서로 예약' 모드일 때만 본인 부서를 붙인다.
-    const department = (team.deptConfig?.reserveByDept && S.currentUser.department) ? S.currentUser.department : '';
+    const userDeptForced = !!S.currentUser.reserveDept;
+    const deptMode = S.currentUser.deptMode || (userDeptForced ? 'dept' : 'team');
+    const department = (team.deptConfig?.enabled && S.currentUser.department) ? S.currentUser.department : '';
+    const teamLabel = composeTeamName(team, coTeamIds, department, { reserveByDept: !!team.deptConfig?.reserveByDept, deptMode });
+    const teamKey = composeTeamKey(team, coTeamIds, department, { reserveByDept: !!team.deptConfig?.reserveByDept, deptMode });
+    const finalUserName = displayLeaderName || displayUserName;
     const resData = {
-        teamId: team.id, teamName: composeTeamName(team, coTeamIds),
+        teamId: team.id,
+        teamKey,
+        teamName: teamLabel,
         coTeamIds,
-        userName: bookingData.userName || S.currentUser.displayName,
+        userName: finalUserName,
+        leaderName: displayLeaderName || '',
+        applicantName: applicantName,
         userId: S.currentUser.id, isFixed: false,
         lessonName: bookingData.lessonName,
         note: bookingData.note,
         memo: bookingData.memo,
         status: isPendingFlow ? 'pending' : 'approved',
         department,
+        deptMode,
         room, hour,
     };
 
@@ -504,14 +534,18 @@ async function showRangeReserveModal(preHour = null, preRoom = null) {
     // S.reservationApproval 이 켜져 있으면(관리자 제외) 신청 → reservation_requests 대기열.
     const isPendingFlow = S.reservationApproval && !isAdmin();
     const coTeamIds = data.coTeamIds || [];
-    const teamLabel = composeTeamName(team, coTeamIds);
+    const userDeptForced = !!S.currentUser.reserveDept;
+    const deptMode = S.currentUser.deptMode || (userDeptForced ? 'dept' : 'team');
+    const department = (team.deptConfig?.enabled && S.currentUser.department) ? S.currentUser.department : '';
+    const teamLabel = composeTeamName(team, coTeamIds, department, { reserveByDept: !!team.deptConfig?.reserveByDept, deptMode });
+    const teamKey = composeTeamKey(team, coTeamIds, department, { reserveByDept: !!team.deptConfig?.reserveByDept, deptMode });
     // 하위부서 표시: 팀이 '하위부서로 예약' 모드일 때만 본인 부서를 붙인다.
-    const department = (team.deptConfig?.reserveByDept && S.currentUser.department) ? S.currentUser.department : '';
     const skipped = [];
     for (const hour of hours) {
         const key = `${hour}-${room}`.replace(/\//g, '_');
         if (S.reservations[key]) { skipped.push(hour); continue; }
-        const resData = { teamId: team.id, teamName: teamLabel, coTeamIds, userName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', department, room, hour };
+        const leaderName = getTeamLeaderName(team);
+        const resData = { teamId: team.id, teamKey, teamName: teamLabel, coTeamIds, userName: leaderName || (userName || S.currentUser.displayName), leaderName: leaderName || '', applicantName: userName || S.currentUser.displayName, userId: S.currentUser.id, isFixed: false, lessonName, note, memo, status: isPendingFlow ? 'pending' : 'approved', department, deptMode, room, hour };
         if (isPendingFlow) {
             const dup = (S.requests[key] || []).find(r => r.teamId === team.id);
             if (dup) { skipped.push(hour); continue; }

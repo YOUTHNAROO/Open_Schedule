@@ -226,6 +226,7 @@ function renderReservationDetails() {
 
     // 신청자 정보 (관리자만)
     const applicantUser = admin && res.userId ? S.USERS_CACHE.find(u => u.id === res.userId) : null;
+    const applicantName = res.applicantName || res.userName || res.userId || '';
     const applicantBlock = admin && applicantUser ? `
         <div class="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
             <p class="text-[10px] font-bold text-slate-500 mb-2 uppercase tracking-wide">신청자</p>
@@ -238,6 +239,9 @@ function renderReservationDetails() {
                 </div>
             </div>
         </div>` : '';
+    const leaderBlock = res.userName ? `
+        <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${applicantName ? ` · 신청자: ${esc(applicantName)}` : ''}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>` : '';
+
 
     // 연합활동: 주최 + 참여 동아리 칩 목록
     const coTeamIds = res.coTeamIds || [];
@@ -275,7 +279,7 @@ function renderReservationDetails() {
                     <p class="text-[11px] font-bold text-teal-600 mb-1">${DAYS.find(d => d.id === S.activeDay)?.fullLabel || S.activeDay} · ${esc(hour)} · ${esc(room)}</p>
                     <h2 class="text-lg font-black text-slate-900 leading-tight">${esc(res.teamName || '예약')}</h2>
                     ${res.department ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5"><span class="text-[10px] font-bold text-teal-700">하위부서</span><span class="text-[11px] font-semibold text-teal-800">${esc(res.department)}</span></div>` : ''}
-                    <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
+                    <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.applicantName ? ` · 신청자: ${esc(res.applicantName)}` : ''}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
                     ${coTeamBlock}
                     ${applicantBlock}
                 </div>
@@ -481,7 +485,7 @@ function renderTable() {
                 while (i + count < HOURS.length) {
                     const nk = `${HOURS[i + count]}-${room}`.replace(/\//g, '_');
                     const nr = S.reservations[nk];
-                    if (nr && nr.teamId === res.teamId && nr.teamName === res.teamName && nr.isFixed === res.isFixed) count++;
+                    if (nr && (nr.teamKey || nr.teamId) === (res.teamKey || res.teamId) && nr.isFixed === res.isFixed) count++;
                     else break;
                 }
                 if (count > 1) {
@@ -519,6 +523,8 @@ function renderTable() {
             const isPending = res?.status === 'pending';
             if (res) {
                 const team = getTeam(res.teamId);
+                const applicantName = res.applicantName || res.userName || '';
+                const leaderName = res.userName || '';
                 let displayName = res.lessonName || res.teamName;
                 if (!res.lessonName) {
                     if (team && team.shortName) displayName = team.shortName;
@@ -526,12 +532,12 @@ function renderTable() {
                 const mergeCount = span?.rowspan || 1;
                 const minH = `min-height:${mergeCount > 1 ? mergeCount * 54 - 4 : 46}px;`;
                 const coCount = res.coTeamIds?.length ? res.coTeamIds.length + 1 : 0;
-                const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}${coCount ? ` [연합활동 ${coCount}개 동아리]` : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n예약자: ${res.userName || ''}${res.note ? `\n메모: ${res.note}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
+                const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}${coCount ? ` [연합활동 ${coCount}개 동아리]` : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n신청자: ${applicantName}${leaderName ? `\n담당자: ${leaderName}` : ''}${res.note ? `\n예약사유: ${res.note}` : ''}${res.memo ? `\n메모: ${res.memo}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
                 if (isPending) {
                     td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 border-dashed shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-orange-300" style="background:#fff7ed;${minH}" title="${esc(titleAttr)}">
                         <span class="text-[9px] font-bold text-orange-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="hourglass" class="w-2.5 h-2.5"></i> 승인 대기</span>
                         <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 text-orange-700">${esc(displayName)}</span>
-                        <span class="text-[9px] text-orange-400 mt-0.5 break-words w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
+                        <span class="text-[9px] text-orange-400 mt-0.5 break-words w-full text-center px-0.5 leading-tight">담당: ${esc(leaderName || applicantName)}</span>
                     </button>`;
                 } else if (res.strikethrough) {
                     td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-amber-300" style="background:#fffbeb;${minH}" title="${esc(titleAttr)}">

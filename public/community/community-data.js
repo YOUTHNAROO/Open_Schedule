@@ -564,13 +564,18 @@ export async function adminDeletePost(postId) {
 export async function getReportedPosts({ max = 50 } = {}) {
   const u = await requireUser();
   if (!u.isAdmin) throw new Error('관리자 권한이 필요합니다.');
+  // where(reportCount>=1) + orderBy(reportCount) 복합 쿼리는 별도 인덱스를 요구해
+  // 인덱스가 없으면 failed-precondition 으로 관리 콘솔 첫 화면이 통째로 깨졌다.
+  // 신고 글은 많아야 수십 건이므로 단일 필드 정렬만 쓰고 필터는 클라이언트에서 한다.
   const snap = await getDocs(query(
     collection(db, 'community_posts'),
-    where('reportCount', '>=', 1),
     orderBy('reportCount', 'desc'),
-    limit(max)
+    limit(Math.max(max, 100))
   ));
-  return snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  return snap.docs
+    .map(d => ({ id: d.id, ...d.data() }))
+    .filter(p => (p.reportCount || 0) >= 1)
+    .slice(0, max);
 }
 
 /** (관리자) 최근 게시글 목록. */
@@ -593,8 +598,24 @@ export async function getPostReports(postId) {
 export async function getCommunityAuditLogs({ max = 50 } = {}) {
   const u = await requireUser();
   if (!u.isAdmin) throw new Error('관리자 권한이 필요합니다.');
-  const snap = await getDocs(query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(300)));
-  return snap.docs.map(d => d.data()).filter(l => String(l.action || '').startsWith('커뮤니티')).slice(0, max);
+  // 커뮤니티 관리 로그만 Firestore activity_logs 에 남는다(예약 로그는 Supabase).
+  // 정렬 인덱스가 없거나 timestamp 누락 문서가 섞여 있어도 화면이 죽지 않도록
+  // 실패하면 정렬 없이 다시 읽고, 최종적으로는 클라이언트에서 정렬한다.
+  let docs = [];
+  try {
+    const snap = await getDocs(query(collection(db, 'activity_logs'), orderBy('timestamp', 'desc'), limit(300)));
+    docs = snap.docs;
+  } catch {
+    try {
+      const snap = await getDocs(query(collection(db, 'activity_logs'), limit(300)));
+      docs = snap.docs;
+    } catch { return []; }
+  }
+  return docs
+    .map(d => d.data())
+    .filter(l => String(l.action || '').startsWith('커뮤니티'))
+    .sort((a, b) => _tsToMs(b.timestamp) - _tsToMs(a.timestamp))
+    .slice(0, max);
 }
 
 /* ─────────────────────────── 관리자 De-anonymize ─────────────────────────── */

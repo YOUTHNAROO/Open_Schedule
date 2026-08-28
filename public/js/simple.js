@@ -5,7 +5,7 @@ import { showToast } from './ui.js';
 import { getRoomBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 import { makeReservation, showRangeReserveModal } from './reservations.js';
-import { getReservationCardStyle } from './render.js';
+import { getReservationCardStyle, showBookingTypeModal } from './render.js';
 import { updateMobileBottomBar } from './mobile.js';
 
 const MOBILE_BP = 1024;
@@ -200,10 +200,11 @@ function renderSimpleStep3() {
     const day = DAYS.find(d => d.id === S.activeDay);
     if (title) title.textContent = `${S.simpleRoom} · ${day?.fullLabel || S.activeDay}`;
 
-    // 범위 예약: 기존 범위 예약 모달을 재사용(간편모드에서도 동일하게 동작).
+    // 범위 예약은 시간 슬롯을 눌렀을 때 뜨는 방식 선택 팝업에서 고르는 것이 기본 동선이다(PC와 동일).
+    // 상단 버튼은 "빈 시간이 없을 때"도 범위 예약을 열 수 있는 보조 진입점으로 남겨둔다.
     const rangeBtn = document.getElementById('simple-range-btn');
     if (rangeBtn) {
-        rangeBtn.onclick = () => {
+        rangeBtn.onclick = async () => {
             if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
             if (!S.selectedTeamId) { showToast('활동단을 먼저 선택하세요.', 'error'); return; }
             showRangeReserveModal(null, S.simpleRoom);
@@ -276,7 +277,11 @@ function renderSimpleStep3() {
                 showToast('이 시간대는 예약할 수 없습니다.', 'error');
                 return;
             }
-            await makeReservation(hour, room);
+            // PC(시간표 빈 칸 클릭)와 동일하게 '단일 예약 / 범위 예약' 선택 팝업을 먼저 띄운다.
+            const type = await showBookingTypeModal(hour, room);
+            if (type === 'single') await makeReservation(hour, room);
+            else if (type === 'range') await showRangeReserveModal(hour, room);
+            else return;
             renderSimpleStep3();
         });
     });

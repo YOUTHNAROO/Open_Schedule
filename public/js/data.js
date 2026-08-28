@@ -10,8 +10,14 @@ function rowToReservation(row) {
     return {
         teamId: row.team_id,
         teamName: row.team_name,
+        teamKey: row.team_key || row.team_id,
         userId: row.user_id,
         userName: row.user_name,
+        leaderName: row.leader_name || row.user_name || '',
+        teamKey: row.team_key || row.team_id || '',
+        deptMode: row.dept_mode || 'team',
+        reserveDept: !!row.reserve_dept,
+        applicantName: row.applicant_name || row.user_name || '',
         room: row.room,
         hour: row.hour,
         status: row.status || 'approved',
@@ -26,6 +32,8 @@ function rowToReservation(row) {
         sheetOwner: row.sheet_owner || '',
         updatedBy: row.updated_by || '',
         department: row.department || '',
+        deptMode: row.dept_mode || 'team',
+        reserveDept: !!row.reserve_dept,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
     };

@@ -357,6 +357,8 @@
         phone: r.phone || '',
         photoUrl: (r.data && r.data.photoUrl) || '',
         department: (r.data && r.data.department) || '',
+        reserveDept: !!(r.data && r.data.reserveDept),
+        deptMode: (r.data && r.data.deptMode) || 'team',
         userType: (r.data && r.data.userType) || 'youth',
         data: r.data || {},
       }));
@@ -468,7 +470,7 @@
     }
 
     // ========== USER CRUD (Supabase app_users + Firebase Auth 자격증명) ==========
-    async function createUser({ username, displayName, name, password, role, allowedTeams, isActive, photoUrl, phone, department, userType }) {
+    async function createUser({ username, displayName, name, password, role, allowedTeams, isActive, photoUrl, phone, department, userType, reserveDept, deptMode }) {
       const email = `${username}@youthnaroo.local`;
 
       // 중복 아이디 확인(is_active 포함 — 소프트삭제된 계정은 재생성 허용)
@@ -512,6 +514,8 @@
           data: {
             ...(photoUrl ? { photoUrl } : {}),
             ...(department ? { department } : {}),
+            ...(typeof reserveDept === 'boolean' ? { reserveDept } : {}),
+            ...(deptMode ? { deptMode } : {}),
             userType: userType || 'youth',
           },
         });
@@ -524,10 +528,12 @@
       }
     }
 
-    async function updateUser(id, { displayName, name, role, allowedTeams, isActive, newPassword, photoUrl, phone, department, userType }, oldData = {}) {
+    async function updateUser(id, { displayName, name, role, allowedTeams, isActive, newPassword, photoUrl, phone, department, userType, reserveDept, deptMode }, oldData = {}) {
       const data = { ...(oldData?.data || {}) };
       if (photoUrl !== undefined) { if (photoUrl) data.photoUrl = photoUrl; else delete data.photoUrl; }
       if (department !== undefined) { if (department) data.department = department; else delete data.department; }
+      if (typeof reserveDept === 'boolean') data.reserveDept = reserveDept;
+      if (deptMode !== undefined) data.deptMode = deptMode || 'team';
       if (userType !== undefined) data.userType = userType;
 
       const upd = {
@@ -655,7 +661,11 @@
         ]);
         if (approvalRow?.value && typeof approvalRow.value.enabled === 'boolean') approvalEnabled = approvalRow.value.enabled;
         if (inviteRow?.value && typeof inviteRow.value.enabled === 'boolean') inviteRequired = inviteRow.value.enabled;
-      } catch (e) { /* 기본값(FEATURES) 유지 */ }
+      } catch (e) {
+        // app_settings RLS가 막혀 있으면 여기서 실패한다. 기능 자체는 기본값으로 동작하지만,
+        // 운영 설정을 저장하려면 Supabase에서 RLS를 꺼야 한다.
+        console.warn('[admin] app_settings load failed:', e?.message || e);
+      }
     }
     async function upsertAppSetting(key, value) {
       const adminName = currentUser?.displayName || currentUser?.username || '관리자';
@@ -676,7 +686,7 @@
         await addActivityLog('설정_변경', `예약 승인 ${approvalEnabled ? '켜짐' : '꺼짐'}`, null, { enabled: approvalEnabled });
       } catch (e) {
         approvalEnabled = prev; // 실패 시 UI 상태를 되돌린다.
-        throw e;
+        throw new Error('예약 승인 설정 저장에 실패했습니다. Supabase의 app_settings RLS를 꺼야 합니다.');
       }
     }
     async function setInviteRequired(enabled) {
@@ -687,7 +697,7 @@
         await addActivityLog('설정_변경', `초대코드 필수 ${inviteRequired ? '켜짐' : '꺼짐'}`, null, { enabled: inviteRequired });
       } catch (e) {
         inviteRequired = prev; // 실패 시 UI 상태를 되돌린다.
-        throw e;
+        throw new Error('초대코드 필수 설정 저장에 실패했습니다. Supabase의 app_settings RLS를 꺼야 합니다.');
       }
       // 초대코드 탭의 안내 배너(비활성 안내)도 즉시 갱신.
       if (activeTab === 'invite-codes') renderInviteCodes();
@@ -1213,8 +1223,10 @@
         } catch (e) {
           await renderDashboard();
           showToast(koErr(e), 'error');
+          console.warn('app_settings 저장이 실패했습니다. Supabase에서 app_settings RLS를 꺼주세요.');
         }
       });
+      // 모바일/브라우저 팝업 없이 자체 팝업만 사용하므로 별도 권한 요청 없음.
       // 일괄(선택) 승인: 라디오로 슬롯당 1개 선택된 요청만 순회 승인.
       document.getElementById('batch-approve-btn')?.addEventListener('click', async (e) => {
         const btn = e.currentTarget;
@@ -1927,6 +1939,8 @@
           if (hint) hint.textContent = team ? '이 활동단은 하위 부서가 없습니다.' : '활동단을 선택하면 부서를 고를 수 있어요.';
         }
       }
+      const reserveDeptEl = document.getElementById('user-reserve-dept');
+      if (reserveDeptEl) reserveDeptEl.checked = !!(window._userReserveDeptPreset ?? false);
       umRefreshDispname();
     }
     window._umRefreshDeptUI = umRefreshDeptUI;
@@ -1971,7 +1985,11 @@
       // 구분(청소년/직원) + 부서 초기화 → 표시명 미리보기 갱신
       const utEl = document.getElementById('user-usertype');
       if (utEl) utEl.value = user?.userType || 'youth';
+      window._userReserveDeptPreset = !!user?.reserveDept;
+      window._userDeptModePreset = user?.deptMode || 'team';
       umRefreshDeptUI(user?.department ?? '');
+      const reserveDeptEl = document.getElementById('user-reserve-dept');
+      if (reserveDeptEl) reserveDeptEl.checked = !!user?.reserveDept;
       const photoFileEl = document.getElementById('user-photo-file');
       if (photoFileEl) photoFileEl.value = '';
       const previewEl = document.getElementById('user-photo-preview');
@@ -2335,6 +2353,8 @@
           const userType = document.getElementById('user-usertype')?.value || 'youth';
           const department = umDepartment();
           const teamName = userType === 'staff' ? null : umFirstTeamName();
+          const reserveDept = !!document.getElementById('user-reserve-dept')?.checked;
+          const deptMode = reserveDept ? 'dept' : 'team';
           const displayName = computeDisplayName({ userType, teamName, department, name: realName, role });
           if (!realName || (!isEdit && !password)) throw new Error('필수 항목을 모두 입력해주세요.');
           if (isEdit && password && password.length < 6) throw new Error('비밀번호는 6자 이상이어야 합니다.');
@@ -2347,7 +2367,7 @@
           }
           if (isEdit) {
             const users = await loadUsers(); const old = users.find(u => u.id === uid);
-            await updateUser(uid, { displayName, name: realName, newPassword: password, role, allowedTeams, isActive, photoUrl, phone, department, userType }, old);
+            await updateUser(uid, { displayName, name: realName, newPassword: password, role, allowedTeams, isActive, photoUrl, phone, department, userType, reserveDept, deptMode }, old);
             showToast(`사용자가 수정되었습니다.${password ? ' (비밀번호 변경 적용됨)' : ''}`, 'success');
           } else {
             await createUser({ username, displayName, name: realName, password, role, allowedTeams, isActive, photoUrl, phone, department, userType });
@@ -2855,6 +2875,13 @@
             <input id="user-dept-input" type="text" placeholder="부서명 직접 입력"
               class="hidden w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
             <p id="user-dept-hint" class="text-[10px] text-slate-400 mt-1"></p>
+          </div>
+          <div class="rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5 mt-3">
+            <label class="flex items-center gap-2 cursor-pointer">
+              <input id="user-reserve-dept" type="checkbox" class="rounded accent-indigo-600 w-4 h-4">
+              <span class="text-xs text-slate-700 font-semibold">하위부서 이름으로만 예약</span>
+            </label>
+            <p class="text-[10px] text-slate-400 mt-1">체크하면 이 사용자는 예약할 때 대표 활동단명 대신 하위부서명으로 표시됩니다.</p>
           </div>
         </div>
         <div>

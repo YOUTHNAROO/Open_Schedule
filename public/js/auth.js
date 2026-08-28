@@ -606,6 +606,9 @@ async function loginUser(username, password) {
         role: userRow.role,
         allowedTeams: userRow.allowed_teams || [],
         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
+        department: (userRow.data && userRow.data.department) || '',
+        reserveDept: !!(userRow.data && userRow.data.reserveDept),
+        deptMode: (userRow.data && userRow.data.deptMode) || 'team',
     };
 }
 
