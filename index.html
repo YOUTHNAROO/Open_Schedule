@@ -5,1057 +5,62 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+      // demo.youthnaroo.xyz 는 동일 배포본의 /demo/ 체험판으로 보낸다.
+      // 운영 도메인/로컬 개발은 그대로 유지한다.
+      if (location.hostname === 'demo.youthnaroo.xyz') {
+        location.replace('/demo/index.html' + location.search + location.hash);
+      }
+    </script>
     <title>유스나루 활동단 공간 예약 시스템</title>
     <meta name="description" content="서울시립마포청소년센터 유스나루 활동단별 활동실 실시간 예약 시스템 v2">
     <link rel="shortcut icon" href="favicon.ico?v=5" type="image/x-icon">
     <link rel="icon" href="favicon.png?v=5" type="image/png" sizes="512x512">
     <link rel="apple-touch-icon" href="apple-touch-icon.png?v=5">
+    <script src="/env.js"></script>
     <script src="https://cdn.tailwindcss.com"></script>
     <script src="https://unpkg.com/lucide@latest"></script>
     <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
-    <script type="module">
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
-        import {
-            getFirestore, collection, doc, setDoc, getDoc, getDocs, deleteDoc,
-            onSnapshot, query, orderBy, runTransaction, serverTimestamp,
-            writeBatch, where, limit, addDoc
-        } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
-        import {
-            getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged
-        } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-
-        // ==================== FIREBASE CONFIG ====================
-        const firebaseConfig = {
-            apiKey: "AIzaSyA1XuuCYE2RnipFHQ0d9dCjGNlPtgwvWmw",
-            authDomain: "youthnarooschedule.firebaseapp.com",
-            databaseURL: "https://youthnarooschedule-default-rtdb.firebaseio.com",
-            projectId: "youthnarooschedule",
-            storageBucket: "youthnarooschedule.firebasestorage.app",
-            messagingSenderId: "53441811066",
-            appId: "1:53441811066:web:cc3604e124ca94778ca1c3",
-            measurementId: "G-ME8HDTV2FV"
-        };
-
-        const app = initializeApp(firebaseConfig);
-        const db = getFirestore(app);
-        const auth = getAuth(app);
-
-        // Global error logging for debugging client-side errors
-        window.addEventListener('error', (e) => {
-            console.error('Runtime Error:', e.error || e.message);
-            if (typeof showToast !== 'undefined') showToast(`오류 발생: ${e.message}`, 'error');
-        });
-        window.addEventListener('unhandledrejection', (e) => {
-            console.error('Unhandled Promise Rejection:', e.reason);
-            if (typeof showToast !== 'undefined') showToast(`비동기 오류: ${e.reason?.message || e.reason}`, 'error');
-        });
-
-        // ==================== CONSTANTS ====================
-        const DAYS = [
-            { id: 'mon', label: '월', fullLabel: '월요일', color: 'bg-slate-400' },
-            { id: 'tue', label: '화', fullLabel: '화요일', color: 'bg-slate-400' },
-            { id: 'wed', label: '수', fullLabel: '수요일', color: 'bg-slate-400' },
-            { id: 'thu', label: '목', fullLabel: '목요일', color: 'bg-slate-400' },
-            { id: 'fri', label: '금', fullLabel: '금요일', color: 'bg-slate-400' },
-            { id: 'sat', label: '토', fullLabel: '토요일', color: 'bg-blue-500' },
-            { id: 'sun', label: '일', fullLabel: '일요일', color: 'bg-red-500' },
-        ];
-
-        const HOURS = ['09:00', '10:00', '11:00', '12:00', '13:00', '14:00', '15:00', '16:00', '17:00', '18:00'];
-
-        const FLOORS = [
-            { id: 'b1', label: '지하 1층', rooms: ['수영장', '소리나루'] },
-            { id: 'f1', label: '1층', rooms: ['나루지기실', '콤마스튜디오', '꿈나루실', '링키실'] },
-            { id: 'f2', label: '2층', rooms: ['방송미디어나루', '스튜디오M', '스튜디오H'] },
-            { id: 'f3', label: '3층', rooms: ['체육관'] }
-        ];
-        const ALL_ROOMS = FLOORS.flatMap(f => f.rooms);
-
-        const DEFAULT_TEAMS = [
-            { id: 'narujigi', name: '나루지기', fullType: '청소년운영위원회', schedule: '2,4,5주 토요일 14:00~17:00', typicalRooms: ['나루지기실'], bg: 'bg-amber-100', text: 'text-amber-800', border: 'border-amber-300' },
-            { id: 'dahim', name: '다힘', fullType: '공연동아리연합회', schedule: '보통 평일 저녁, 주말 종일', typicalRooms: ['콤마스튜디오', '소리나루', '스튜디오M'], bg: 'bg-sky-100', text: 'text-sky-800', border: 'border-sky-300' },
-            { id: 'story', name: '진로스토리텔러', fullType: '전문가 연합 활동단', schedule: '2,4주 토요일 14:00~17:00', typicalRooms: ['링키실', '꿈나루실', '스튜디오M'], bg: 'bg-emerald-100', text: 'text-emerald-800', border: 'border-emerald-300' },
-            { id: 'ynbc-univ', name: '대학생미디어', fullType: 'YNBC 대학생미디어활동단', schedule: '매주 금요일 14:00~17:00', typicalRooms: ['방송미디어나루', '스튜디오M', '스튜디오H'], bg: 'bg-indigo-100', text: 'text-indigo-800', border: 'border-indigo-300' },
-            { id: 'mascot', name: '마스코트', fullType: '마포구청소년축제기획단', schedule: '2,4주 토요일 14:00~17:00', typicalRooms: ['꿈나루실'], bg: 'bg-blue-100', text: 'text-blue-800', border: 'border-blue-300' },
-            { id: 'mulyuol', name: '물여울', fullType: '수영동아리', schedule: '매주 토요일 09:00~11:00', typicalRooms: ['수영장'], bg: 'bg-cyan-100', text: 'text-cyan-800', border: 'border-cyan-300' },
-            { id: 'halftime', name: '하프타임', fullType: '농구동아리', schedule: '매주 토요일 15:00~17:00', typicalRooms: ['체육관'], bg: 'bg-orange-100', text: 'text-orange-800', border: 'border-orange-300' },
-            { id: 'ynbc', name: '청소년방송국', fullType: 'YNBC 유스나루청소년방송국', schedule: '1,3주 토요일 14:00~17:00', typicalRooms: ['방송미디어나루', '스튜디오M', '스튜디오H'], bg: 'bg-purple-100', text: 'text-purple-800', border: 'border-purple-300' },
-        ];
-
-        // ==================== STATE ====================
-        let TEAMS = [...DEFAULT_TEAMS];
-        let currentUser = null; // { id, username, displayName, role, allowedTeams }
-        let activeDay = 'sat';
-        let selectedTeamId = null;
-        let reservations = {}; // merged: fixed + regular
-        let fixedSchedules = []; // array of { id, teamId, teamName, day, room, startHour, endHour, note }
-        let rawReservations = {}; // 실시간 병합을 위한 일반 예약 캐시
-        let unsubFixed = null;
-        let unsubReservations = null;
-        let unsubLogs = null;
-        let currentWeekId = getWeekId(new Date());
-        let clientIP = '알 수 없음';
-        let activityLogs = [];
-        let logFilter = 'all'; // 'all' | 'my-res' | 'my-cancel'
-
-        // ==================== UTILS ====================
-        function getWeekId(date) {
-            const d = new Date(date);
-            d.setHours(0, 0, 0, 0);
-            d.setDate(d.getDate() + 3 - (d.getDay() + 6) % 7);
-            const week1 = new Date(d.getFullYear(), 0, 4);
-            const wn = 1 + Math.round(((d - week1) / 864e5 - 3 + (week1.getDay() + 6) % 7) / 7);
-            return `${d.getFullYear()}-W${String(wn).padStart(2, '0')}`;
-        }
-
-        function getTeam(teamId) {
-            return TEAMS.find(t => t.id === teamId);
-        }
-
-        function isAdmin() {
-            return currentUser && (currentUser.role === 'superadmin' || currentUser.role === 'admin');
-        }
-
-        function esc(s) {
-            return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        }
-
-        function buildMergedReservations(dayRaw, dayFixedList) {
-            const merged = {};
-            dayFixedList.forEach(fs => {
-                const hours = expandHourRange(fs.startHour, fs.endHour);
-                hours.forEach(h => {
-                    const key = `${h}-${fs.room}`.replace(/\//g, '_');
-                    merged[key] = {
-                        teamId: fs.teamId,
-                        teamName: fs.teamName,
-                        userName: '고정 일정',
-                        userId: 'system',
-                        isFixed: true,
-                        note: fs.note || ''
-                    };
-                });
-            });
-            Object.entries(dayRaw).forEach(([key, val]) => {
-                if (!merged[key]) merged[key] = val;
-            });
-            return merged;
-        }
-
-        function showToast(message, type = 'success') {
-            const toast = document.getElementById('toast');
-            const msg = document.getElementById('toast-msg');
-            const icon = document.getElementById('toast-icon');
-            if (!toast || !msg) return;
-            msg.textContent = message;
-            const base = 'fixed bottom-6 left-1/2 -translate-x-1/2 z-[100] flex items-center gap-2 text-white px-5 py-3 rounded-2xl shadow-2xl text-sm font-semibold max-w-sm w-full pointer-events-none transition-all duration-300';
-            if (type === 'success') { toast.className = base + ' bg-emerald-600'; if (icon) icon.setAttribute('data-lucide', 'check-circle'); }
-            else if (type === 'error') { toast.className = base + ' bg-red-600'; if (icon) icon.setAttribute('data-lucide', 'alert-circle'); }
-            else { toast.className = base + ' bg-blue-600'; if (icon) icon.setAttribute('data-lucide', 'info'); }
-            toast.classList.remove('opacity-0', 'translate-y-4');
-            toast.classList.add('opacity-100', 'translate-y-0');
-            lucide.createIcons();
-            clearTimeout(toast._t);
-            toast._t = setTimeout(() => {
-                toast.classList.remove('opacity-100', 'translate-y-0');
-                toast.classList.add('opacity-0', 'translate-y-4');
-            }, 3000);
-        }
-
-        function showModal(id) { document.getElementById(id)?.classList.remove('hidden'); }
-        function hideModal(id) { document.getElementById(id)?.classList.add('hidden'); }
-
-        function expandHourRange(startHour, endHour) {
-            const si = HOURS.indexOf(startHour);
-            const ei = HOURS.indexOf(endHour);
-            if (si < 0 || ei < 0 || ei <= si) return [];
-            return HOURS.slice(si, ei);
-        }
-
-        async function fetchClientIP() {
-            try {
-                const r = await fetch('https://api.ipify.org?format=json');
-                clientIP = (await r.json()).ip;
-            } catch { clientIP = '알 수 없음'; }
-        }
-
-        // ==================== AUTH ====================
-        async function loginUser(username, password) {
-            const email = username.includes('@') ? username : `${username}@youthnaroo.local`;
-            
-            // Firebase Auth 로그인 시도
-            const userCredential = await signInWithEmailAndPassword(auth, email, password);
-            const user = userCredential.user;
-
-            // Firestore에서 유저 데이터 조회
-            const userDocRef = doc(db, 'users', user.uid);
-            let userDocSnap = await getDoc(userDocRef);
-
-            // 초기화 폴백: 만약 최초 주관리자 계정(admin@youthnaroo.local)인데 Firestore에 문서가 없다면 자동 생성
-            if (!userDocSnap.exists() && email === 'admin@youthnaroo.local') {
-                const initialAdmin = {
-                    username: 'admin',
-                    displayName: '시스템관리자',
-                    role: 'superadmin',
-                    allowedTeams: [],
-                    isActive: true,
-                    createdAt: serverTimestamp(),
-                    createdBy: 'system'
-                };
-                await setDoc(userDocRef, initialAdmin);
-                userDocSnap = await getDoc(userDocRef);
-            }
-
-            if (!userDocSnap.exists()) {
-                await signOut(auth);
-                throw new Error('등록되지 않은 사용자입니다. 관리자에게 문의하세요.');
-            }
-
-            const userData = userDocSnap.data();
-            if (!userData.isActive) {
-                await signOut(auth);
-                throw new Error('비활성화된 계정입니다. 관리자에게 문의하세요.');
-            }
-
-            // 로그인 로그 기록
-            await addLoginLog(user.uid, userData.username, 'login', userData.displayName);
-
-            return {
-                id: user.uid,
-                username: userData.username,
-                displayName: userData.displayName,
-                role: userData.role,
-                allowedTeams: userData.allowedTeams || []
-            };
-        }
-
-        async function doLogout() {
-            if (currentUser) {
-                await addLoginLog(currentUser.id, currentUser.username, 'logout', currentUser.displayName);
-            }
-            await signOut(auth);
-            currentUser = null; selectedTeamId = null;
-            clearAllSubscriptions();
-            updateHeader(); renderTeamSelectors(); renderAdminSection(); renderTable();
-            showToast('로그아웃되었습니다.', 'info');
-            setTimeout(() => showModal('login-modal'), 400);
-        }
-
-        // ==================== LOGGING ====================
-        async function addLoginLog(userId, username, action, displayName = '') {
-            if (!db) return;
-            try {
-                await addDoc(collection(db, 'login_logs'), {
-                    userId: userId || null, username, displayName, action,
-                    ip: clientIP, userAgent: navigator.userAgent.slice(0, 200), timestamp: serverTimestamp()
-                });
-            } catch (e) {
-                console.error('로그인 로그 기록 실패:', e);
-            }
-        }
-
-        async function addActivityLog(action, target, before = null, after = null) {
-            if (!currentUser) return;
-            const logData = { userId: currentUser.id, username: currentUser.username, displayName: currentUser.displayName, userRole: currentUser.role, action, target, before, after };
-            try {
-                await addDoc(collection(db, 'activity_logs'), { ...logData, timestamp: serverTimestamp() });
-            } catch (e) {
-                console.error('활동 로그 기록 실패:', e);
-            }
-        }
-
-        // ==================== DATA ====================
-        async function initData() {
-            loadTeamsFromDB();
-            subscribeToFixedSchedules();
-            subscribeToReservations();
-            subscribeToActivityLogs();
-        }
-
-        function clearAllSubscriptions() {
-            if (unsubFixed) { unsubFixed(); unsubFixed = null; }
-            if (unsubReservations) { unsubReservations(); unsubReservations = null; }
-            if (unsubLogs) { unsubLogs(); unsubLogs = null; }
-            rawReservations = {};
-            fixedSchedules = [];
-            activityLogs = [];
-        }
-
-        function updateMergedReservationsAndRender() {
-            const df = fixedSchedules.filter(fs => fs.day === activeDay);
-            reservations = buildMergedReservations(rawReservations, df);
-            renderTable();
-        }
-
-        function subscribeToReservations() {
-            if (unsubReservations) {
-                unsubReservations();
-                unsubReservations = null;
-            }
-            const col = collection(db, `reservations/${currentWeekId}/${activeDay}`);
-            unsubReservations = onSnapshot(col, snap => {
-                snap.docChanges().forEach(change => {
-                    if (change.type === 'removed') {
-                        const deletedData = change.doc.data();
-                        if (
-                            deletedData && 
-                            !deletedData.isFixed && 
-                            currentUser && 
-                            currentUser.role === 'user' && 
-                            (currentUser.allowedTeams || []).length === 1 &&
-                            deletedData.teamId === currentUser.allowedTeams[0] &&
-                            deletedData.userId === currentUser.id
-                        ) {
-                            if (!window.isCancellingLocal) {
-                                alert(`⚠️ 안내\n\n관리자에 의해 [${deletedData.teamName}]의 예약이 강제 취소되었습니다.\n\n시간: ${activeDay.toUpperCase()}요일 ${change.doc.id.split('-')[0]}`);
-                            }
-                        }
-                    }
-                });
-
-                rawReservations = {};
-                snap.forEach(d => { rawReservations[d.id] = d.data(); });
-                updateMergedReservationsAndRender();
-            }, err => { console.error(err); showToast('실시간 연결 오류', 'error'); });
-        }
-
-        function subscribeToFixedSchedules() {
-            if (unsubFixed) return;
-            const col = collection(db, 'fixed_schedules');
-            unsubFixed = onSnapshot(col, snap => {
-                fixedSchedules = [];
-                snap.forEach(d => { fixedSchedules.push({ id: d.id, ...d.data() }); });
-                updateMergedReservationsAndRender();
-            }, err => { console.error('고정 일정 실시간 구독 실패:', err); });
-        }
-
-        function subscribeToActivityLogs() {
-            if (unsubLogs) return;
-            const col = collection(db, 'activity_logs');
-            const q = query(col, orderBy('timestamp', 'desc'), limit(20));
-            unsubLogs = onSnapshot(q, snap => {
-                activityLogs = [];
-                snap.forEach(d => { activityLogs.push({ id: d.id, ...d.data() }); });
-                renderSideLogs();
-            }, err => { console.error('활동 로그 실시간 구독 실패:', err); });
-        }
-
-        async function loadTeamsFromDB() {
-            try {
-                const snap = await getDocs(collection(db, 'teams'));
-                if (!snap.empty) { 
-                    TEAMS = []; 
-                    snap.forEach(d => TEAMS.push({ id: d.id, ...d.data() })); 
-                    TEAMS.sort((a, b) => {
-                        const indexA = DEFAULT_TEAMS.findIndex(t => t.id === a.id);
-                        const indexB = DEFAULT_TEAMS.findIndex(t => t.id === b.id);
-                        if (indexA !== -1 && indexB !== -1) return indexA - indexB;
-                        if (indexA !== -1) return -1;
-                        if (indexB !== -1) return 1;
-                        return a.name.localeCompare(b.name);
-                    });
-                }
-            } catch (e) { /* fallback to DEFAULT_TEAMS */ }
-            renderTeamSelectors();
-            renderTable();
-        }
-
-        // ==================== RESERVATIONS ====================
-        // ==================== GOOGLE SHEETS SYNC ====================
-        async function syncGoogleSheets(action, day, time, room, teamName, userName, note) {
-            try {
-                const docRef = doc(db, 'system_settings', 'google_sheets');
-                const docSnap = await getDoc(docRef);
-                if (!docSnap.exists()) return;
-                
-                const settings = docSnap.data();
-                if (!settings.gasWebAppUrl) return;
-                
-                const dayMap = { mon: '월요일', tue: '화요일', wed: '수요일', thu: '목요일', fri: '금요일', sat: '토요일', sun: '일요일' };
-                const dayKorean = dayMap[day] || day;
-                
-                const payload = {
-                    action: action,
-                    day: dayKorean,
-                    time: time,
-                    room: room,
-                    teamName: teamName || '',
-                    userName: userName || '',
-                    note: note || '',
-                    activeTabName: settings.activeTabName || ''
-                };
-                
-                fetch(settings.gasWebAppUrl, {
-                    method: 'POST',
-                    mode: 'no-cors',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify(payload)
-                }).catch(err => console.error('구글 시트 동기화 전송 에러:', err));
-                
-            } catch (err) {
-                console.error('구글 시트 연동 실패:', err);
-            }
-        }
-
-        // ==================== RESERVATIONS ====================
-        async function makeReservation(hour, room) {
-            if (!currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
-            if (!selectedTeamId) { showToast('활동단을 선택해주세요.', 'error'); return; }
-            const key = `${hour}-${room}`.replace(/\//g, '_');
-            if (reservations[key]) { showToast('이미 예약된 시간대입니다.', 'error'); return; }
-            const team = getTeam(selectedTeamId);
-            if (!team) return;
-
-            const note = prompt('예약 메모나 목적을 입력해 주세요. (생략 가능, 최대 50자)');
-            if (note === null) return;
-
-            const resData = { 
-                teamId: team.id, 
-                teamName: team.name, 
-                userName: currentUser.displayName, 
-                userId: currentUser.id, 
-                isFixed: false,
-                note: note.trim().slice(0, 50)
-            };
-
-            const docRef = doc(db, `reservations/${currentWeekId}/${activeDay}`, key);
-            try {
-                await runTransaction(db, async tx => {
-                    const ex = await tx.get(docRef);
-                    if (ex.exists()) throw new Error('이미 예약된 시간대입니다.');
-                    tx.set(docRef, { ...resData, createdAt: serverTimestamp() });
-                });
-                await addActivityLog('예약_생성', `${activeDay} ${hour} ${room}`, null, resData);
-                showToast(`${team.name} 예약 완료!`, 'success');
-                syncGoogleSheets('reserve', activeDay, hour, room, team.name, currentUser.displayName, resData.note);
-            } catch (e) { showToast(e.message || '예약 실패', 'error'); }
-        }
-
-        async function cancelReservation(hour, room) {
-            const key = `${hour}-${room}`.replace(/\//g, '_');
-            const existing = reservations[key];
-            if (!existing || !currentUser) return;
-            if (existing.isFixed && !isAdmin()) { showToast('고정 일정은 관리자만 취소할 수 있습니다.', 'error'); return; }
-            const cancel = isAdmin() || (currentUser.allowedTeams || []).includes(existing.teamId);
-            if (!cancel) { showToast('본인 활동단 예약만 취소할 수 있습니다.', 'error'); return; }
-            if (!confirm(`[${hour} - ${room}]\n${existing.teamName} 예약을 취소하시겠습니까?`)) return;
-
-            const forced = isAdmin() && existing.userId !== currentUser.id;
-            const action = existing.isFixed ? '고정일정_삭제' : (forced ? '예약_강제취소' : '예약_취소');
-
-            let cancelNote = '';
-            if (isAdmin() && (action === '예약_강제취소' || action === '고정일정_삭제')) {
-                const reason = prompt('강제 취소 사유(메모)를 입력해 주세요. (생략 가능, 최대 50자)');
-                if (reason === null) return;
-                cancelNote = reason.trim().slice(0, 50);
-            }
-
-            window.isCancellingLocal = true;
-
-            try {
-                if (existing.isFixed) {
-                    const q = query(collection(db, 'fixed_schedules'), where('day', '==', activeDay), where('room', '==', room));
-                    const snap = await getDocs(q);
-                    const batch = writeBatch(db);
-                    snap.forEach(d => {
-                        const hrs = expandHourRange(d.data().startHour, d.data().endHour);
-                        if (hrs.includes(hour)) batch.delete(d.ref);
-                    });
-                    await batch.commit();
-                } else {
-                    await deleteDoc(doc(db, `reservations/${currentWeekId}/${activeDay}`, key));
-                }
-                const targetDesc = `${activeDay} ${hour} ${room} [기존: ${existing.teamName} / 예약자: ${existing.userName}]`;
-                await addActivityLog(action, targetDesc, existing, cancelNote ? { note: cancelNote } : null);
-                showToast('예약이 취소되었습니다.', 'success');
-                syncGoogleSheets('cancel', activeDay, hour, room, existing.teamName, existing.userName, '');
-            } catch (e) { 
-                showToast('취소 실패: ' + e.message, 'error'); 
-            } finally {
-                window.isCancellingLocal = false;
-            }
-        }
-
-        // ==================== FIXED SCHEDULES ====================
-        async function addFixedScheduleRange({ teamId, day, room, startHour, endHour, note }) {
-            const hrs = expandHourRange(startHour, endHour);
-            if (hrs.length === 0) { showToast('시간 범위가 올바르지 않습니다. 종료 시간은 시작 시간보다 늦어야 합니다.', 'error'); return; }
-            const team = getTeam(teamId);
-            if (!team) return;
-            const fsData = { teamId, teamName: team.name, day, room, startHour, endHour, note: note || '', createdBy: currentUser.displayName };
-
-            try {
-                await addDoc(collection(db, 'fixed_schedules'), { ...fsData, createdAt: serverTimestamp() });
-                await addActivityLog('고정일정_추가', `${day} ${startHour}~${endHour} ${room}`, null, fsData);
-                showToast('고정 일정이 추가되었습니다.', 'success');
-                hrs.forEach(h => {
-                    syncGoogleSheets('reserve', day, h, room, team.name, '고정 일정', fsData.note);
-                });
-            } catch (e) { showToast('추가 실패: ' + e.message, 'error'); }
-        }
-
-        // ==================== WEEKLY RESET ====================
-        async function weeklyReset() {
-            if (!isAdmin()) return;
-            if (!confirm(`⚠️ 주간 리셋을 실행합니다.\n\n주차: ${currentWeekId}\n일반 예약이 모두 삭제됩니다. (고정 일정 유지)\n과거 기록에 보관됩니다.\n\n계속하시겠습니까?`)) return;
-
-            try {
-                const archiveData = {};
-                for (const day of DAYS) {
-                    const snap = await getDocs(collection(db, `reservations/${currentWeekId}/${day.id}`));
-                    archiveData[day.id] = {};
-                    snap.forEach(d => { archiveData[day.id][d.id] = d.data(); });
-                }
-                await setDoc(doc(db, 'archive', currentWeekId), { data: archiveData, archivedAt: serverTimestamp(), archivedBy: currentUser.displayName });
-                const batch = writeBatch(db);
-                for (const day of DAYS) {
-                    const snap = await getDocs(collection(db, `reservations/${currentWeekId}/${day.id}`));
-                    snap.forEach(d => batch.delete(d.ref));
-                }
-                await batch.commit();
-                await addActivityLog('주간리셋', currentWeekId, null, null);
-                showToast('주간 리셋 완료. 과거 기록이 보관되었습니다.', 'success');
-            } catch (e) { showToast('리셋 실패: ' + e.message, 'error'); }
-        }
-
-        // ==================== ARCHIVE VIEWER ====================
-        async function openArchiveViewer() {
-            showModal('archive-modal');
-            const sel = document.getElementById('archive-week-sel');
-            if (!sel) return;
-            sel.innerHTML = '<option value="">주차를 선택하세요</option>';
-            try {
-                const snap = await getDocs(collection(db, 'archive'));
-                const weeks = []; snap.forEach(d => weeks.push(d.id));
-                weeks.sort().reverse();
-                weeks.forEach(w => sel.innerHTML += `<option value="${w}">${w}</option>`);
-            } catch { sel.innerHTML = '<option value="">로드 실패</option>'; }
-        }
-
-        async function loadArchiveData(weekId) {
-            const container = document.getElementById('archive-content');
-            if (!container) return;
-            container.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm animate-pulse">로딩 중...</div>';
-            try {
-                const snap = await getDoc(doc(db, 'archive', weekId));
-                if (!snap.exists()) { container.innerHTML = '<div class="text-center py-8 text-slate-400 text-sm">기록을 찾을 수 없습니다.</div>'; return; }
-                renderArchiveGrid(container, snap.data().data, weekId);
-            } catch (e) { container.innerHTML = `<div class="text-center py-8 text-red-400 text-sm">${e.message}</div>`; }
-        }
-
-        function renderArchiveGrid(container, data, weekId) {
-            let html = `<div class="mb-3 flex items-center justify-between"><span class="text-sm font-bold text-slate-700">${weekId} 예약 이력</span><button onclick="exportArchiveExcel('${weekId}')" class="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2.5 py-1.5 rounded-lg hover:bg-emerald-100 transition-all"><i data-lucide="download" class="w-3.5 h-3.5"></i> 엑셀 저장</button></div>`;
-            DAYS.forEach(day => {
-                const dd = data[day.id] || {};
-                const hasData = Object.keys(dd).length > 0;
-                html += `<div class="mb-5"><h4 class="text-xs font-bold text-slate-600 mb-2 flex items-center gap-1.5"><span class="w-2 h-2 rounded-full ${day.color} inline-block"></span>${day.fullLabel} ${hasData ? `<span class="text-[10px] font-normal text-slate-400">(${Object.keys(dd).length}건)</span>` : '<span class="text-[10px] text-slate-300">예약 없음</span>'}</h4>`;
-                if (hasData) {
-                    html += `<div class="overflow-x-auto"><table class="w-full border-collapse text-[10px]" style="min-width:800px"><thead><tr class="bg-slate-100 border border-slate-200"><th class="py-1.5 px-2 border border-slate-200 font-bold text-slate-500 w-14">시간</th>${ALL_ROOMS.map(r => `<th class="py-1.5 px-2 border border-slate-200 font-bold text-slate-600 min-w-[75px]">${r}</th>`).join('')}</tr></thead><tbody>${HOURS.map(hour => { const row = `<tr class="border border-slate-100"><td class="py-1.5 px-2 border border-slate-200 font-bold text-slate-500 bg-slate-50">${hour}</td>${ALL_ROOMS.map(room => { const key = `${hour}-${room}`.replace(/\//g, '_'); const res = dd[key]; if (res) { const t = getTeam(res.teamId); return `<td class="py-1.5 px-2 border border-slate-200"><span class="px-1.5 py-0.5 rounded text-[9px] font-bold ${t ? `${t.bg} ${t.text}` : 'bg-slate-100 text-slate-600'}">${res.teamName}${res.isFixed ? ' 🔒' : ''}</span></td>`; } return `<td class="py-1.5 px-2 border border-slate-200 text-slate-200 text-center">·</td>` }).join('')}</tr>`; return row }).join('')}</tbody></table></div>`;
-                }
-                html += `</div>`;
-            });
-            container.innerHTML = html;
-            lucide.createIcons();
-        }
-
-        window.exportArchiveExcel = function (weekId) {
-            showToast('엑셀 준비 중...', 'info');
-            setTimeout(async () => {
-                const snap = await getDoc(doc(db, 'archive', weekId));
-                if (!snap.exists()) { showToast('데이터 없음', 'error'); return; }
-                const data = snap.data().data;
-                const wb = XLSX.utils.book_new();
-                DAYS.forEach(day => {
-                    const dd = data[day.id] || {};
-                    const rows = [['시간', ...ALL_ROOMS]];
-                    HOURS.forEach(h => { rows.push([h, ...ALL_ROOMS.map(r => { const res = dd[`${h}-${r}`.replace(/\//g, '_')]; return res ? `${res.teamName}${res.isFixed ? ' (고정)' : ''}` : ''; })]); });
-                    const ws = XLSX.utils.aoa_to_sheet(rows);
-                    ws['!cols'] = [{ wch: 8 }, ...ALL_ROOMS.map(() => ({ wch: 14 }))];
-                    XLSX.utils.book_append_sheet(wb, ws, day.fullLabel);
-                });
-                XLSX.writeFile(wb, `유스나루_${weekId}.xlsx`);
-                showToast('엑셀 다운로드 시작!', 'success');
-            }, 100);
-        };
-
-        async function exportCurrentExcel() {
-            showToast('엑셀 준비 중...', 'info');
-            try {
-                const wb = XLSX.utils.book_new();
-                for (const day of DAYS) {
-                    const snap = await getDocs(collection(db, `reservations/${currentWeekId}/${day.id}`));
-                    const dd = {};
-                    snap.forEach(d => { dd[d.id] = d.data(); });
-                    const df = fixedSchedules.filter(fs => fs.day === day.id);
-                    const merged = buildMergedReservations(dd, df);
-                    const rows = [['시간', ...ALL_ROOMS]];
-                    HOURS.forEach(h => { rows.push([h, ...ALL_ROOMS.map(r => { const res = merged[`${h}-${r}`.replace(/\//g, '_')]; return res ? `${res.teamName}${res.isFixed ? ' (고정)' : ''}` : ''; })]); });
-                    const ws = XLSX.utils.aoa_to_sheet(rows);
-                    ws['!cols'] = [{ wch: 8 }, ...ALL_ROOMS.map(() => ({ wch: 14 }))];
-                    XLSX.utils.book_append_sheet(wb, ws, day.fullLabel);
-                }
-                XLSX.writeFile(wb, `유스나루_예약현황_${currentWeekId}.xlsx`);
-                showToast('엑셀 파일 다운로드!', 'success');
-            } catch (e) {
-                showToast('엑셀 다운로드 실패: ' + e.message, 'error');
-            }
-        }
-
-        // ==================== RENDER ====================
-        function renderDayTabs() {
-            const c = document.getElementById('day-tabs');
-            if (!c) return;
-            c.innerHTML = '';
-            DAYS.forEach(day => {
-                const isActive = day.id === activeDay;
-                const btn = document.createElement('button');
-                btn.className = `flex-1 min-w-[44px] py-2.5 px-1 rounded-xl text-xs font-bold transition-all duration-200 flex flex-col items-center gap-1 ${isActive ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`;
-                btn.innerHTML = `<span class="w-2 h-2 rounded-full ${day.color}"></span><span>${day.label}</span><span class="text-[9px] font-normal opacity-60 hidden sm:block">${day.fullLabel}</span>`;
-                btn.addEventListener('click', () => switchDay(day.id));
-                c.appendChild(btn);
-            });
-        }
-
-        function renderTeamSelectors() {
-            const c = document.getElementById('team-selectors');
-            if (!c) return;
-            if (!currentUser) {
-                c.innerHTML = `<div class="text-center py-8 text-slate-400"><i data-lucide="lock" class="w-8 h-8 mx-auto mb-2 opacity-30"></i><p class="text-xs font-medium">로그인 후 예약 가능합니다</p></div>`;
-                lucide.createIcons(); return;
-            }
-            const teamsToShow = isAdmin() ? TEAMS : TEAMS.filter(t => (currentUser.allowedTeams || []).includes(t.id));
-            if (teamsToShow.length === 0) {
-                c.innerHTML = `<div class="text-center py-8 text-slate-400"><i data-lucide="users-x" class="w-8 h-8 mx-auto mb-2 opacity-30"></i><p class="text-xs">배정된 활동단이 없습니다.</p><p class="text-xs mt-1 text-slate-300">관리자에게 문의하세요.</p></div>`;
-                lucide.createIcons(); return;
-            }
-            c.innerHTML = '';
-            teamsToShow.forEach(team => {
-                const isSelected = selectedTeamId === team.id;
-                const btn = document.createElement('button');
-                btn.className = `w-full p-2.5 rounded-xl text-left border-2 transition-all flex flex-col gap-1 ${team.bg} ${team.text} ${team.border} ${isSelected ? 'ring-2 ring-teal-500 ring-offset-1 shadow-sm' : 'hover:opacity-90'}`;
-                const tags = (team.typicalRooms || []).slice(0, 2).map(r => `<span class="bg-white/60 text-[9px] px-1.5 py-0.5 rounded font-medium">${r}</span>`).join('');
-                btn.innerHTML = `
-                    <div class="flex items-start justify-between gap-1">
-                        <div class="min-w-0"><div class="text-[9px] font-bold opacity-50 truncate">${team.fullType}</div><div class="text-xs font-bold truncate">${team.name}</div></div>
-                        ${isSelected ? '<i data-lucide="check-circle" class="w-3.5 h-3.5 flex-shrink-0 mt-0.5"></i>' : ''}
-                    </div>
-                    ${team.schedule ? `<div class="flex items-center gap-1 text-[10px] opacity-70"><i data-lucide="clock" class="w-2.5 h-2.5 flex-shrink-0"></i><span class="truncate">${team.schedule}</span></div>` : ''}
-                    ${tags ? `<div class="flex flex-wrap gap-1">${tags}</div>` : ''}
-                `;
-                btn.addEventListener('click', () => { selectedTeamId = team.id; renderTeamSelectors(); lucide.createIcons(); });
-                c.appendChild(btn);
-            });
-            if (teamsToShow.length === 1 && !selectedTeamId) { selectedTeamId = teamsToShow[0].id; renderTeamSelectors(); return; }
-            lucide.createIcons();
-        }
-
-        function renderTable() {
-            const body = document.getElementById('schedule-body');
-            if (!body) return;
-            body.innerHTML = '';
-            HOURS.forEach(hour => {
-                const tr = document.createElement('tr');
-                tr.className = 'hover:bg-slate-50/30 transition-colors border-b border-slate-100';
-                const timeTd = document.createElement('td');
-                timeTd.className = 'py-3 px-2 text-center font-bold text-xs text-slate-500 bg-slate-50/80 border-r border-slate-200 w-16 sticky left-0 z-10';
-                timeTd.textContent = hour;
-                tr.appendChild(timeTd);
-                ALL_ROOMS.forEach(room => {
-                    const floor = FLOORS.find(f => f.rooms.includes(room));
-                    const isLast = floor && floor.rooms[floor.rooms.length - 1] === room;
-                    const td = document.createElement('td');
-                    td.className = `p-1 ${isLast ? 'border-r-2 border-slate-300' : 'border-r border-slate-100'} relative min-w-[90px]`;
-                    const key = `${hour}-${room}`.replace(/\//g, '_');
-                    const res = reservations[key];
-                    if (res) {
-                        const team = getTeam(res.teamId);
-                        const canCancel = currentUser && (isAdmin() || (currentUser.allowedTeams || []).includes(res.teamId)) && (!res.isFixed || isAdmin());
-                        
-                        let displayName = res.teamName;
-                        if (team && team.shortName) {
-                            displayName = team.shortName;
-                        } else if (!team) {
-                            if (displayName.length > 5) {
-                                displayName = displayName.slice(0, 4) + '..';
-                            }
-                        }
-
-                        let cardClass = '';
-                        if (team) {
-                            cardClass = `${team.bg} ${team.text} ${team.border}`;
-                        } else {
-                            cardClass = 'bg-slate-50 text-slate-500 border-slate-200';
-                        }
-
-                        const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n예약자: ${res.userName || ''}${res.note ? `\n메모: ${res.note}` : ''}`;
-                        
-                        td.innerHTML = `<div class="w-full min-h-[46px] flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 shadow-sm relative group ${cardClass} ${res.isFixed ? 'ring-1 ring-current/20 shadow-md' : ''}" title="${esc(titleAttr)}">
-                            <span class="absolute top-0.5 right-0.5 text-[9px] flex items-center gap-0.5 leading-none">
-                                ${res.isFixed ? '🔒' : ''}
-                                ${res.note ? '<i data-lucide="message-square" class="w-2.5 h-2.5 opacity-60"></i>' : ''}
-                            </span>
-                            <span class="text-[9px] font-bold text-center w-full break-all leading-tight px-0.5">${esc(displayName)}</span>
-                            <span class="text-[8px] opacity-50 mt-0.5 break-all w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
-                            ${canCancel ? `<button onclick="handleCancelClick('${hour}','${room}')" class="absolute inset-0 w-full h-full rounded-lg opacity-0 group-hover:opacity-100 bg-black/15 flex items-center justify-center transition-all" title="예약 취소"><i data-lucide="x-circle" class="w-5 h-5 text-white drop-shadow"></i></button>` : ''}
-                        </div>`;
-                    } else {
-                        const canBook = currentUser && selectedTeamId;
-                        td.innerHTML = `<div onclick="${canBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex items-center justify-center rounded-lg border border-dashed ${canBook ? 'border-slate-200 hover:border-teal-400 hover:bg-teal-50 cursor-pointer' : 'border-slate-100'} transition-all group">
-                            ${canBook ? `<span class="text-[9px] text-slate-300 group-hover:text-teal-500 flex items-center gap-0.5 font-semibold"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
-                        </div>`;
-                    }
-                    tr.appendChild(td);
-                });
-                body.appendChild(tr);
-            });
-            lucide.createIcons();
-        }
-
-        function renderAdminSection() {
-            const panel = document.getElementById('admin-section');
-            const locked = document.getElementById('admin-locked');
-            if (!panel || !locked) return;
-            if (isAdmin()) { panel.classList.remove('hidden'); locked.classList.add('hidden'); }
-            else { panel.classList.add('hidden'); locked.classList.remove('hidden'); }
-        }
-
-        function renderSideLogs() {
-            const c = document.getElementById('side-logs-list');
-            if (!c) return;
-            
-            let logs = activityLogs;
-            if (currentUser) {
-                if (logFilter === 'my-res') {
-                    logs = activityLogs.filter(log => log.userId === currentUser.id && log.action === '예약_생성');
-                } else if (logFilter === 'my-cancel') {
-                    logs = activityLogs.filter(log => log.action === '예약_강제취소' && log.before?.userId === currentUser.id);
-                }
-            }
-
-            if (logs.length === 0) {
-                c.innerHTML = `<div class="text-center py-6 text-slate-400"><i data-lucide="activity" class="w-6 h-6 mx-auto mb-2 opacity-30"></i><p class="text-xs">기록이 없습니다</p></div>`;
-                lucide.createIcons(); return;
-            }
-            const colors = { '예약_생성': 'bg-emerald-50 text-emerald-700', '예약_취소': 'bg-slate-50 text-slate-600', '예약_강제취소': 'bg-red-50 text-red-600', '고정일정_추가': 'bg-blue-50 text-blue-700', '고정일정_삭제': 'bg-orange-50 text-orange-700', '주간리셋': 'bg-purple-50 text-purple-700' };
-            c.innerHTML = logs.slice(0, 20).map(log => {
-                const col = colors[log.action] || 'bg-slate-50 text-slate-600';
-                let time = '-';
-                if (log.timestamp) {
-                    const d = log.timestamp.seconds ? new Date(log.timestamp.seconds * 1000) : new Date(log.timestamp);
-                    time = d.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' });
-                }
-                const note = log.after?.note || log.before?.note || '';
-                const noteHtml = note ? `<div class="text-[9px] text-teal-600 mt-1 flex items-center gap-1 bg-teal-50/50 border border-teal-100 px-1.5 py-0.5 rounded max-w-full truncate" title="${esc(note)}"><i data-lucide="message-square" class="w-2.5 h-2.5 flex-shrink-0"></i>${esc(note)}</div>` : '';
-                return `<div class="p-2 rounded-lg border border-slate-100 bg-white">
-                    <div class="flex items-center gap-1 flex-wrap">
-                        <span class="text-[10px] font-bold text-slate-700">${log.displayName || log.username}</span>
-                        <span class="text-[9px] px-1.5 py-0.5 rounded font-bold ${col}">${log.action}</span>
-                    </div>
-                    <p class="text-[10px] text-slate-500 mt-0.5 truncate">${log.target}</p>
-                    ${noteHtml}
-                    <p class="text-[9px] text-slate-400 mt-0.5">${time}</p>
-                </div>`;
-            }).join('');
-            lucide.createIcons();
-        }
-
-        // ==================== EVENT HANDLERS ====================
-        window.handleBookClick = (h, r) => makeReservation(h, r);
-        window.handleCancelClick = (h, r) => cancelReservation(h, r);
-
-        window.setLogFilter = function(filter) {
-            logFilter = filter;
-            ['all', 'my-res', 'my-cancel'].forEach(f => {
-                const btn = document.getElementById(`btn-log-${f}`);
-                if (!btn) return;
-                if (f === filter) {
-                    btn.className = 'flex-1 py-1 rounded font-bold text-center transition-all bg-white text-teal-700 shadow-xs';
-                } else {
-                    btn.className = 'flex-1 py-1 rounded font-bold text-center transition-all text-slate-600 hover:bg-white/50';
-                }
-            });
-            renderSideLogs();
-        };
-
-        function switchDay(dayId) {
-            activeDay = dayId;
-            renderDayTabs();
-            subscribeToReservations();
-        }
-
-        // ==================== AUTH UI ====================
-        async function handleLoginSubmit(e) {
-            e.preventDefault();
-            const username = document.getElementById('login-username').value.trim();
-            const password = document.getElementById('login-password').value;
-            const errEl = document.getElementById('login-error');
-            const btn = document.getElementById('login-submit-btn');
-            errEl.classList.add('hidden');
-            btn.disabled = true;
-            btn.innerHTML = `<span class="flex items-center gap-2 justify-center"><i data-lucide="loader-2" class="w-4 h-4 animate-spin"></i> 로그인 중...</span>`;
-            lucide.createIcons();
-            try {
-                const user = await loginUser(username, password);
-                showToast(`환영합니다, ${user.displayName}님!`, 'success');
-            } catch (err) {
-                errEl.textContent = err.message; errEl.classList.remove('hidden');
-            } finally {
-                btn.disabled = false;
-                btn.innerHTML = `<span class="flex items-center gap-2 justify-center"><i data-lucide="log-in" class="w-4 h-4"></i> 로그인</span>`;
-                lucide.createIcons();
-            }
-        }
-
-        function updateHeader() {
-            const el = document.getElementById('header-user');
-            if (!el) return;
-            if (currentUser) {
-                const roleLabel = { superadmin: '👑', admin: '🔧', user: '👤' }[currentUser.role] || '';
-                const name = currentUser.displayName || currentUser.username || '사용자';
-                const firstChar = name ? name[0] : '👤';
-                el.innerHTML = `<div class="flex items-center gap-1.5 sm:gap-2">
-                    <div class="hidden sm:flex items-center gap-1.5 ${isAdmin() ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-teal-50 border-teal-100 text-teal-700'} px-2.5 py-1.5 rounded-xl border text-xs font-bold">
-                        <span>${roleLabel} ${esc(name)}</span>
-                        ${isAdmin() ? `<a href="admin.html" class="text-xs text-amber-600 hover:text-amber-800 font-semibold border-l border-amber-200 pl-2 transition-colors">관리</a>` : ''}
-                    </div>
-                    <!-- Mobile Avatar -->
-                    <div class="sm:hidden bg-gradient-to-br ${isAdmin() ? 'from-amber-400 to-amber-600' : 'from-teal-400 to-teal-600'} text-white rounded-full w-8 h-8 flex items-center justify-center text-xs font-bold border border-white shadow-sm" title="${esc(name)}">
-                        ${esc(firstChar)}
-                    </div>
-                    ${isAdmin() ? `<a href="admin.html" class="sm:hidden text-slate-400 hover:text-amber-600 transition-colors p-1.5 rounded-lg hover:bg-amber-50" title="관리자 페이지"><i data-lucide="settings" class="w-4 h-4"></i></a>` : ''}
-                    <button id="logout-btn" class="text-slate-400 hover:text-red-500 transition-colors p-1.5 rounded-lg hover:bg-red-50" title="로그아웃"><i data-lucide="log-out" class="w-4 h-4"></i></button>
-                </div>`;
-                document.getElementById('logout-btn').addEventListener('click', doLogout);
-            } else {
-                el.innerHTML = `<button id="login-btn-h" class="flex items-center gap-1.5 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-3 py-1.5 rounded-lg transition-all"><i data-lucide="log-in" class="w-3.5 h-3.5"></i> 로그인</button>`;
-                document.getElementById('login-btn-h').addEventListener('click', () => showModal('login-modal'));
-            }
-            lucide.createIcons();
-        }
-
-        // ==================== SIDE TABS ====================
-        function setupSideTabs() {
-            const tabs = [
-                { tab: 'tab-teams', panel: 'panel-teams' },
-                { tab: 'tab-admin-side', panel: 'panel-admin-side' },
-                { tab: 'tab-logs-side', panel: 'panel-logs-side' },
-            ];
-            tabs.forEach(({ tab, panel }, i) => {
-                const btn = document.getElementById(tab);
-                if (!btn) return;
-                btn.addEventListener('click', () => {
-                    tabs.forEach(({ tab: t, panel: p }, j) => {
-                        const tb = document.getElementById(t), pb = document.getElementById(p);
-                        if (!tb || !pb) return;
-                        if (j === i) { tb.classList.add('border-teal-500', 'text-teal-600'); tb.classList.remove('border-transparent', 'text-slate-500'); pb.classList.remove('hidden'); }
-                        else { tb.classList.remove('border-teal-500', 'text-teal-600'); tb.classList.add('border-transparent', 'text-slate-500'); pb.classList.add('hidden'); }
-                    });
-                    if (tab === 'tab-logs-side') renderSideLogs();
-                });
-            });
-        }
-
-        // ==================== FIXED SCHEDULE FORM ====================
-        function setupFixedForm() {
-            const form = document.getElementById('fixed-schedule-form');
-            if (!form) return;
-            const teamSel = document.getElementById('fs-team');
-            const daySel = document.getElementById('fs-day');
-            const startSel = document.getElementById('fs-start-hour');
-            const endSel = document.getElementById('fs-end-hour');
-            const roomSel = document.getElementById('fs-room');
-            TEAMS.forEach(t => teamSel.appendChild(new Option(t.name, t.id)));
-            DAYS.forEach(d => daySel.appendChild(new Option(d.fullLabel, d.id)));
-            HOURS.forEach(h => { startSel.appendChild(new Option(h, h)); endSel.appendChild(new Option(h, h)); });
-            startSel.value = '14:00'; endSel.value = '17:00';
-            daySel.value = 'sat';
-            ALL_ROOMS.forEach(r => roomSel.appendChild(new Option(r, r)));
-            form.addEventListener('submit', async e => {
-                e.preventDefault();
-                await addFixedScheduleRange({ teamId: teamSel.value, day: daySel.value, room: roomSel.value, startHour: startSel.value, endHour: endSel.value, note: document.getElementById('fs-note').value });
-                form.reset(); startSel.value = '14:00'; endSel.value = '17:00'; hideModal('fixed-schedule-modal');
-            });
-        }
-
-        // ==================== INIT ====================
-        async function initApp() {
-            fetchClientIP(); // background
-
-            const weekEl = document.getElementById('week-display');
-            if (weekEl) weekEl.textContent = currentWeekId;
-
-            renderDayTabs();
-            updateHeader();
-            renderTeamSelectors();
-            renderAdminSection();
-            setupSideTabs();
-            setupFixedForm();
-
-            // Event listeners
-            document.getElementById('login-form')?.addEventListener('submit', handleLoginSubmit);
-            document.getElementById('close-login-modal')?.addEventListener('click', () => { if (currentUser) hideModal('login-modal'); });
-            document.getElementById('btn-export')?.addEventListener('click', exportCurrentExcel);
-            document.getElementById('btn-reset')?.addEventListener('click', weeklyReset);
-            document.getElementById('btn-add-fixed')?.addEventListener('click', () => showModal('fixed-schedule-modal'));
-            document.getElementById('close-fixed-modal')?.addEventListener('click', () => hideModal('fixed-schedule-modal'));
-            document.getElementById('btn-archive')?.addEventListener('click', openArchiveViewer);
-            document.getElementById('close-archive-modal')?.addEventListener('click', () => hideModal('archive-modal'));
-            document.getElementById('archive-week-sel')?.addEventListener('change', e => { if (e.target.value) loadArchiveData(e.target.value); });
-
-            // Firebase Auth 상태 리스너 연동
-            onAuthStateChanged(auth, async (user) => {
-                if (user) {
-                    try {
-                        const userDocRef = doc(db, 'users', user.uid);
-                        let userDocSnap = await getDoc(userDocRef);
-
-                        // 최초 주관리자 계정(admin@youthnaroo.local) 초기화 폴백
-                        if (!userDocSnap.exists() && user.email === 'admin@youthnaroo.local') {
-                            const initialAdmin = {
-                                username: 'admin',
-                                displayName: '시스템관리자',
-                                role: 'superadmin',
-                                allowedTeams: [],
-                                isActive: true,
-                                createdAt: serverTimestamp(),
-                                createdBy: 'system'
-                            };
-                            await setDoc(userDocRef, initialAdmin);
-                            userDocSnap = await getDoc(userDocRef);
-                        }
-
-                        if (userDocSnap.exists() && userDocSnap.data().isActive) {
-                            const userData = userDocSnap.data();
-                            currentUser = {
-                                id: user.uid,
-                                username: userData.username,
-                                displayName: userData.displayName,
-                                role: userData.role,
-                                allowedTeams: userData.allowedTeams || []
-                            };
-                            
-                            if (!isAdmin() && (currentUser.allowedTeams || []).length > 0) {
-                                selectedTeamId = currentUser.allowedTeams[0];
-                            } else if (isAdmin()) {
-                                selectedTeamId = TEAMS[0]?.id || null;
-                            }
-                            
-                            hideModal('login-modal');
-                            updateHeader();
-                            renderTeamSelectors();
-                            renderAdminSection();
-                            
-                            // 로그인된 상태에서만 데이터를 구독하고 테이블을 그립니다.
-                            try {
-                                await initData();
-                            } catch (err) {
-                                console.error('데이터 구독 실패:', err);
-                            }
-                            renderTable();
-                        } else {
-                            await signOut(auth);
-                            currentUser = null;
-                            clearAllSubscriptions();
-                            updateHeader();
-                            showModal('login-modal');
-                        }
-                    } catch (e) {
-                        console.error('인증 정보 로드 에러:', e);
-                        await signOut(auth);
-                        currentUser = null;
-                        clearAllSubscriptions();
-                        updateHeader();
-                        showModal('login-modal');
-                    }
-                } else {
-                    currentUser = null;
-                    selectedTeamId = null;
-                    clearAllSubscriptions();
-                    updateHeader();
-                    renderTeamSelectors();
-                    renderAdminSection();
-                    renderTable();
-                    setTimeout(() => showModal('login-modal'), 400);
-                }
-            });
-
-            lucide.createIcons();
-        }
-
-        if (document.readyState === 'loading') {
-            window.addEventListener('DOMContentLoaded', initApp);
-        } else {
-            initApp();
-        }
+    <script src="/js/custom-select.js"></script>
+    <script src="/js/modal-scroll-lock.js"></script>
+    <script>
+      // OneSignal sync 응답을 SDK보다 먼저 캐시 갱신 — 구 도메인이 캐시된 경우 해소
+      var _osId = window.ENV && window.ENV.ONESIGNAL_APP_ID;
+      if (_osId) fetch('https://api.onesignal.com/sync/' + _osId + '/web?callback=__jp0',
+        { cache: 'reload' }).catch(function(){});
     </script>
-
-    <style>
-        @import url('https://fonts.googleapis.com/css2?family=Pretendard:wght@400;500;600;700&display=swap');
-
-        body {
-            font-family: 'Pretendard', 'Apple SD Gothic Neo', sans-serif;
+    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+    <script>
+      window.__osPushOk = false;
+      window.OneSignalDeferred = window.OneSignalDeferred || [];
+      OneSignalDeferred.push(async function(OneSignal) {
+        try {
+          await OneSignal.init({
+            appId: (window.ENV && window.ENV.ONESIGNAL_APP_ID) || "",
+            serviceWorkerPath: '/OneSignalSDKWorker.js',
+            allowLocalhostAsSecureOrigin: true,
+            notifyButton: { enable: false },
+            // 자동 슬라이드다운(OneSignal 브랜드 오버레이) 비활성화 —
+            // 사용자가 직접 '허용' 버튼을 눌렀을 때만 브라우저 네이티브 권한창을 띄운다(js/push.js).
+            autoResubscribe: true,
+          });
+          window.__osPushOk = true;
+        } catch(e) {
+          // 브라우저 HTTP 캐시에 구 도메인 응답이 남아 있을 때 발생.
+          // 1시간 후 자동 해소되며 그 전까지는 push 기능만 비활성화.
+          console.warn('[OneSignal] Push 비활성화 (도메인 캐시 불일치):', e.message);
         }
+      });
+    </script>
+    <script type="module" src="js/app.js"></script>
 
-        .scrollbar-thin::-webkit-scrollbar {
-            width: 4px;
-            height: 4px;
-        }
-
-        .scrollbar-thin::-webkit-scrollbar-track {
-            background: #f1f5f9;
-        }
-
-        .scrollbar-thin::-webkit-scrollbar-thumb {
-            background: #cbd5e1;
-            border-radius: 10px;
-        }
-
-        .table-scroll::-webkit-scrollbar {
-            height: 5px;
-        }
-
-        .table-scroll::-webkit-scrollbar-track {
-            background: #f1f5f9;
-        }
-
-        .table-scroll::-webkit-scrollbar-thumb {
-            background: #cbd5e1;
-            border-radius: 3px;
-        }
-
-        @keyframes spin {
-            to {
-                transform: rotate(360deg);
-            }
-        }
-
-        .animate-spin {
-            animation: spin 1s linear infinite;
-        }
-
-        .animate-pulse {
-            animation: pulse 2s ease-in-out infinite;
-        }
-
-        @keyframes pulse {
-
-            0%,
-            100% {
-                opacity: 1
-            }
-
-            50% {
-                opacity: .5
-            }
-        }
-
-        #toast {
-            transition: all 0.3s cubic-bezier(.4, 0, .2, 1);
-        }
-    </style>
+    <link rel="stylesheet" href="css/style.css">
 </head>
 
-<body class="bg-slate-50 text-slate-800 min-h-screen flex flex-col">
+<!-- lg+ 에서만 높이를 확정한다. 그래야 시간표 래퍼(overflow-auto)가 실제 스크롤러가 되어
+     thead 의 sticky top-0 이 동작한다(min-height 만으로는 페이지가 대신 스크롤됨).
+     모바일은 하단바/패딩 레이아웃이 있어 기존 동작을 유지한다. -->
+<body class="bg-slate-50 text-slate-800 min-h-screen lg:h-screen lg:overflow-hidden flex flex-col">
 
 
 
@@ -1069,22 +74,32 @@
                     <i data-lucide="calendar-range" class="w-5 h-5"></i>
                 </div>
                 <div>
-                    <h1 class="text-[13px] sm:text-base md:text-lg font-bold text-slate-900 leading-tight">유스나루 활동단 공간 예약</h1>
+                    <h1 class="text-sm sm:text-base md:text-lg font-bold text-slate-900 leading-tight">유스나루 예약</h1>
                     <p class="text-[10px] text-slate-400 hidden sm:block">서울시립마포청소년센터 · 실시간 활동실 예약 시스템 v2</p>
                 </div>
             </div>
             <div class="flex items-center gap-2">
+                <button id="btn-simple-mode-toggle" type="button"
+                    class="hidden lg:hidden items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+                    <span>전체보기</span>
+                </button>
+                <a href="community/" id="btn-community"
+                    class="flex items-center gap-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    <i data-lucide="messages-square" class="w-3.5 h-3.5"></i>
+                    <span class="hidden sm:inline">커뮤니티</span>
+                </a>
                 <div class="hidden md:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-lg">
                     <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-500"></i>
                     <span class="text-xs font-semibold text-slate-600" id="week-display">-</span>
                 </div>
                 <button id="btn-archive"
-                    class="flex items-center gap-1.5 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    class="hidden md:flex items-center gap-1.5 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition-all">
                     <i data-lucide="history" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">과거 기록</span>
                 </button>
                 <button id="btn-export"
-                    class="flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    class="hidden md:flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-lg transition-all">
                     <i data-lucide="download" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">엑셀 저장</span>
                 </button>
@@ -1094,98 +109,115 @@
     </header>
 
     <!-- Main -->
-    <main class="flex-grow max-w-[1700px] w-full mx-auto p-3 md:p-5 flex flex-col xl:flex-row gap-4">
+    <main class="flex-grow max-w-[1700px] w-full mx-auto p-0 md:p-5 flex flex-col lg:flex-row gap-4 min-h-0">
 
-        <!-- Left: Schedule Grid -->
-        <div
-            class="flex-grow bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden flex flex-col min-w-0">
-            <!-- Day Tabs -->
-            <div class="bg-slate-100 p-2 border-b border-slate-200">
-                <div id="day-tabs" class="flex gap-1"></div>
+        <!-- Left Nav Sidebar (collapsible) -->
+        <div id="left-nav-sidebar" class="hidden xl:flex flex-col gap-0 w-56 flex-shrink-0">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <!-- Month header -->
+                <div class="bg-slate-50 border-b border-slate-200 px-4 py-3">
+                    <div class="flex items-center justify-between mb-3">
+                        <button id="left-nav-prev-month" class="p-1 hover:bg-slate-200 rounded-lg transition-colors"><i data-lucide="chevron-left" class="w-3.5 h-3.5 text-slate-500"></i></button>
+                        <span id="left-nav-month-label" class="text-xs font-bold text-slate-700"></span>
+                        <button id="left-nav-next-month" class="p-1 hover:bg-slate-200 rounded-lg transition-colors"><i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-500"></i></button>
+                    </div>
+                    <!-- Mini calendar grid: Su Mo Tu We Th Fr Sa -->
+                    <div class="grid grid-cols-7 gap-0.5 text-center">
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">일</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">월</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">화</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">수</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">목</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">금</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">토</div>
+                        <div id="left-nav-calendar-grid" class="contents"></div>
+                    </div>
+                </div>
+                <!-- Week list -->
+                <div class="p-2">
+                    <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1.5">주차</p>
+                    <div id="left-nav-week-list" class="flex flex-col gap-0.5 max-h-[320px] overflow-y-auto scrollbar-thin"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Left: Schedule Grid + Mobile Simple Mode -->
+        <div id="schedule-grid-panel"
+            class="flex-grow bg-white md:rounded-2xl border-y md:border border-slate-200 md:shadow-sm overflow-hidden flex flex-col min-w-0 min-h-0">
+            <!-- Day Tabs + Room Filter -->
+            <div id="schedule-toolbar" class="bg-slate-100 p-2 border-b border-slate-200 flex flex-col gap-2">
+                <div class="flex items-center gap-2">
+                    <div id="day-tabs" class="flex gap-1 flex-1"></div>
+                    <button id="btn-left-nav-toggle" class="shrink-0 flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg transition-all xl:hidden">
+                        <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">달력</span>
+                    </button>
+                </div>
+                <div id="room-filter-tabs" class="flex items-center gap-1"></div>
+            </div>
+            <!-- Mobile selected team bar (lg+ hidden, shown only when team selected) -->
+            <div id="mobile-team-bar" class="hidden lg:hidden border-b border-slate-100 px-3 py-1.5 bg-white flex items-center gap-2">
+                <span class="text-[10px] text-slate-400 font-medium shrink-0">선택된 활동단</span>
+                <div id="mobile-team-chip" class="flex-1 min-w-0"></div>
+                <button id="mobile-team-change-btn" class="shrink-0 text-[10px] font-bold text-teal-600 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-lg">변경</button>
             </div>
 
             <!-- Table -->
-            <div class="flex-grow overflow-auto table-scroll">
-                <table class="w-full border-collapse text-left" style="min-width: 900px;">
-                    <thead class="sticky top-0 z-20 bg-white">
-                        <tr class="border-b border-slate-200">
-                            <th
-                                class="py-2 px-3 text-center text-[10px] font-bold text-slate-400 border-r border-slate-200 w-16 bg-slate-50">
-                                시간</th>
-                            <th colspan="2"
-                                class="py-2 px-3 text-center text-[10px] font-bold text-teal-700 border-r-2 border-slate-300 bg-teal-50/80">
-                                🏊 지하 1층</th>
-                            <th colspan="4"
-                                class="py-2 px-3 text-center text-[10px] font-bold text-sky-700 border-r-2 border-slate-300 bg-sky-50/80">
-                                🏢 1층</th>
-                            <th colspan="3"
-                                class="py-2 px-3 text-center text-[10px] font-bold text-indigo-700 border-r-2 border-slate-300 bg-indigo-50/80">
-                                📺 2층</th>
-                            <th colspan="1"
-                                class="py-2 px-3 text-center text-[10px] font-bold text-purple-700 bg-purple-50/80">🏀
-                                3층</th>
-                        </tr>
-                        <tr class="bg-slate-50 border-b-2 border-slate-200 text-center">
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-400 border-r border-slate-200 bg-slate-100 w-16">
-                                구분</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-teal-50/40 min-w-[90px]">
-                                수영장</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r-2 border-slate-300 bg-teal-50/40 min-w-[90px]">
-                                소리나루</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-sky-50/30 min-w-[90px]">
-                                나루지기실</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-sky-50/30 min-w-[90px]">
-                                콤마스튜디오</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-sky-50/30 min-w-[90px]">
-                                꿈나루실<br><span class="text-[8px] text-slate-400 font-normal">(멀티미디어)</span></th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r-2 border-slate-300 bg-sky-50/30 min-w-[90px]">
-                                링키실</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-indigo-50/30 min-w-[90px]">
-                                방송미디어나루</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r border-slate-100 bg-indigo-50/30 min-w-[90px]">
-                                스튜디오M</th>
-                            <th
-                                class="py-2 px-1 text-[10px] font-bold text-slate-600 border-r-2 border-slate-300 bg-indigo-50/30 min-w-[90px]">
-                                스튜디오H</th>
-                            <th class="py-2 px-1 text-[10px] font-bold text-slate-600 bg-purple-50/30 min-w-[90px]">체육관
-                            </th>
-                        </tr>
-                    </thead>
+            <div class="flex-grow overflow-auto table-scroll" style="min-height: 0;">
+                <table class="w-full border-collapse text-left" style="min-width: 2660px;">
+                    <thead id="schedule-head" class="sticky top-0 z-20 bg-white"></thead>
                     <tbody id="schedule-body"></tbody>
                 </table>
             </div>
 
             <!-- Bottom Bar -->
             <div
-                class="bg-slate-50 border-t border-slate-200 px-4 py-2 flex items-center justify-between gap-3 flex-wrap">
-                <div class="flex items-center gap-4">
-                    <div class="flex items-center gap-1.5 text-[10px] text-slate-400">
-                        <span
-                            class="inline-block w-3 h-3 rounded border-2 border-dashed border-slate-300"></span><span>예약
-                            가능</span>
+                class="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <div class="flex items-center gap-1 text-[9px] text-slate-400">
+                        <span class="inline-block w-2.5 h-2.5 rounded border-2 border-dashed border-slate-300"></span><span>예약 가능</span>
                     </div>
-                    <div class="flex items-center gap-1.5 text-[10px] text-slate-400">
-                        <span class="text-[10px]">🔒</span><span>고정 일정 (관리자)</span>
+                    <div class="flex items-center gap-1 text-[9px] text-slate-400">
+                        <span class="text-[9px]">🔒</span><span class="hidden sm:inline">고정 일정</span>
                     </div>
                 </div>
-                <div class="flex items-center gap-1.5 text-[10px]">
-                    <i data-lucide="zap" class="w-3 h-3 text-teal-500"></i>
+                <div class="flex items-center gap-1 text-[9px]">
+                    <i data-lucide="zap" class="w-2.5 h-2.5 text-teal-500"></i>
                     <span class="text-teal-600 font-semibold">실시간 동기화</span>
                 </div>
             </div>
         </div>
 
-        <!-- Right: Side Panel -->
-        <div class="w-full xl:w-72 2xl:w-80 flex-shrink-0 flex flex-col gap-3">
+        <!-- Mobile Simple Mode Panel -->
+        <div id="simple-mode-panel" class="hidden flex-grow bg-white md:rounded-2xl border-y md:border border-slate-200 md:shadow-sm overflow-hidden flex flex-col min-w-0 min-h-0">
+            <div class="bg-slate-50 border-b border-slate-200 px-3 py-2.5 flex items-center gap-2">
+                <button id="simple-back-btn" type="button" class="hidden shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 transition-colors" aria-label="뒤로">
+                    <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                </button>
+                <div class="flex-1 min-w-0">
+                    <p class="text-[10px] font-bold text-teal-600 uppercase tracking-wide">간편 예약</p>
+                    <div id="simple-breadcrumb" class="text-xs text-slate-500 truncate"></div>
+                </div>
+            </div>
+            <div id="simple-step-1" class="flex-grow overflow-y-auto p-3">
+                <p class="text-xs text-slate-500 mb-3">예약할 교실을 선택하세요</p>
+                <div id="simple-room-list"></div>
+            </div>
+            <div id="simple-step-2" class="hidden flex-grow overflow-y-auto p-3">
+                <div id="simple-week-nav" class="flex items-center justify-between gap-2 mb-3"></div>
+                <p class="text-xs text-slate-500 mb-3">날짜를 선택하세요</p>
+                <div id="simple-day-list" class="flex flex-col gap-2"></div>
+            </div>
+            <div id="simple-step-3" class="hidden flex-grow overflow-y-auto p-3">
+                <div class="flex items-center justify-between gap-2 mb-3">
+                    <p id="simple-time-title" class="text-sm font-bold text-slate-800 truncate min-w-0"></p>
+                    <button id="simple-range-btn" type="button" class="shrink-0 text-[11px] font-bold text-teal-600 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1.5 rounded-lg transition-colors">범위 예약</button>
+                </div>
+                <div id="simple-time-list" class="flex flex-col gap-2"></div>
+            </div>
+        </div>
+
+        <!-- Right: Side Panel (desktop only) -->
+        <div id="right-side-panel" class="flex flex-col w-full lg:w-72 xl:w-80 flex-shrink-0 gap-3">
 
             <!-- Side Tabs -->
             <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
@@ -1221,6 +253,10 @@
                         <button id="btn-add-fixed"
                             class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-xl transition-all">
                             <i data-lucide="pin" class="w-3.5 h-3.5"></i> 고정 일정 추가
+                        </button>
+                        <button id="btn-room-block"
+                            class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 text-xs font-semibold rounded-xl transition-all">
+                            <i data-lucide="lock" class="w-3.5 h-3.5"></i> 전용 시간 설정
                         </button>
                         <button id="btn-reset"
                             class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-semibold rounded-xl transition-all">
@@ -1265,65 +301,43 @@
                 </h3>
                 <div class="space-y-1.5 text-[10px]">
                     <div class="flex items-start gap-2"><span
-                            class="w-3 h-3 rounded bg-teal-100 border border-teal-300 flex-shrink-0 mt-0.5"></span>
-                        <div><strong class="text-teal-800">지하 1층</strong><span class="text-slate-500 ml-1">수영장,
-                                소리나루</span></div>
-                    </div>
-                    <div class="flex items-start gap-2"><span
-                            class="w-3 h-3 rounded bg-sky-100 border border-sky-300 flex-shrink-0 mt-0.5"></span>
-                        <div><strong class="text-sky-800">1층</strong><span class="text-slate-500 ml-1">나루지기실, 콤마스튜디오,
-                                꿈나루실, 링키실</span></div>
-                    </div>
-                    <div class="flex items-start gap-2"><span
-                            class="w-3 h-3 rounded bg-indigo-100 border border-indigo-300 flex-shrink-0 mt-0.5"></span>
-                        <div><strong class="text-indigo-800">2층</strong><span class="text-slate-500 ml-1">방송미디어나루,
-                                스튜디오M, 스튜디오H</span></div>
-                    </div>
-                    <div class="flex items-start gap-2"><span
                             class="w-3 h-3 rounded bg-purple-100 border border-purple-300 flex-shrink-0 mt-0.5"></span>
                         <div><strong class="text-purple-800">3층</strong><span class="text-slate-500 ml-1">체육관</span>
                         </div>
                     </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-teal-100 border border-teal-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-teal-800">지하 1층</strong><span class="text-slate-500 ml-1">건강나루, 피아노나루, 소리나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-sky-100 border border-sky-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-sky-800">1층 프로그램실</strong><span class="text-slate-500 ml-1">상상나루, 생각나루, 창의나루, 세미나실, 키움나루, 사랑나루, 나루지기, 멀티미디어</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-cyan-100 border border-cyan-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-cyan-800">1층 콤마</strong><span class="text-slate-500 ml-1">콤마, 콤마 스튜디오</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-emerald-100 border border-emerald-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-emerald-800">행복동행학교</strong><span class="text-slate-500 ml-1">링키, 행복나루, 동행나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-amber-100 border border-amber-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-amber-800">방과후아카데미</strong><span class="text-slate-500 ml-1">신나루, 빛나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-indigo-100 border border-indigo-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-indigo-800">2층 방송문화콘텐츠공작소</strong><span class="text-slate-500 ml-1">미디어나루, 방송나루, 스튜디오M, 스튜디오H</span></div>
+                    </div>
                 </div>
             </div>
 
-            <!-- Team Color Legend -->
+            <!-- Team Color Legend (동적 생성) -->
             <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-3">
                 <h3 class="text-[11px] font-bold text-slate-700 mb-2 flex items-center gap-1.5">
                     <i data-lucide="palette" class="w-3.5 h-3.5 text-slate-400"></i> 활동단 색상
                 </h3>
-                <div class="grid grid-cols-2 gap-1">
-                    <div class="flex items-center gap-1.5 bg-amber-100 border border-amber-300 rounded-lg px-2 py-1">
-                        <span class="w-2 h-2 rounded-full bg-amber-400"></span><span
-                            class="text-[9px] font-bold text-amber-800">나루지기</span>
-                    </div>
-                    <div class="flex items-center gap-1.5 bg-sky-100 border border-sky-300 rounded-lg px-2 py-1"><span
-                            class="w-2 h-2 rounded-full bg-sky-400"></span><span
-                            class="text-[9px] font-bold text-sky-800">다힘</span></div>
-                    <div
-                        class="flex items-center gap-1.5 bg-emerald-100 border border-emerald-300 rounded-lg px-2 py-1">
-                        <span class="w-2 h-2 rounded-full bg-emerald-400"></span><span
-                            class="text-[9px] font-bold text-emerald-800">진로스토리</span>
-                    </div>
-                    <div class="flex items-center gap-1.5 bg-indigo-100 border border-indigo-300 rounded-lg px-2 py-1">
-                        <span class="w-2 h-2 rounded-full bg-indigo-400"></span><span
-                            class="text-[9px] font-bold text-indigo-800">대학생미디어</span>
-                    </div>
-                    <div class="flex items-center gap-1.5 bg-blue-100 border border-blue-300 rounded-lg px-2 py-1"><span
-                            class="w-2 h-2 rounded-full bg-blue-400"></span><span
-                            class="text-[9px] font-bold text-blue-800">마스코트</span></div>
-                    <div class="flex items-center gap-1.5 bg-cyan-100 border border-cyan-300 rounded-lg px-2 py-1"><span
-                            class="w-2 h-2 rounded-full bg-cyan-400"></span><span
-                            class="text-[9px] font-bold text-cyan-800">물여울</span></div>
-                    <div class="flex items-center gap-1.5 bg-orange-100 border border-orange-300 rounded-lg px-2 py-1">
-                        <span class="w-2 h-2 rounded-full bg-orange-400"></span><span
-                            class="text-[9px] font-bold text-orange-800">하프타임</span>
-                    </div>
-                    <div class="flex items-center gap-1.5 bg-purple-100 border border-purple-300 rounded-lg px-2 py-1">
-                        <span class="w-2 h-2 rounded-full bg-purple-400"></span><span
-                            class="text-[9px] font-bold text-purple-800">청소년방송국</span>
-                    </div>
-                </div>
+                <div id="team-color-legend" class="grid grid-cols-2 gap-1"></div>
             </div>
         </div>
     </main>
@@ -1339,48 +353,492 @@
         <span id="toast-msg">알림</span>
     </div>
 
+    <!-- ===================== 알림 권한 안내 모달 (자체 디자인 · 한국어) ===================== -->
+    <div id="push-permission-modal" class="hidden fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xs overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="bg-gradient-to-br from-teal-500 to-teal-600 px-5 py-5 text-white text-center">
+                <div class="text-3xl mb-1">🔔</div>
+                <h2 class="font-bold text-lg">예약 알림 켜기</h2>
+                <p class="text-[11px] text-teal-50/90 mt-1">유스나루 공간 예약 시스템</p>
+            </div>
+            <div class="p-5">
+                <p class="text-sm text-slate-600 leading-relaxed text-center">내 예약이 승인되거나 일정이 바뀌었을 때<br>사이트에 접속하지 않아도 알려드려요.</p>
+                <ul class="mt-3 space-y-1.5 text-[12px] text-slate-500">
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>예약 승인·거절, 강제 취소 안내</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>내 예약과 관련된 소식만 보냅니다</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>언제든 브라우저 설정에서 끌 수 있어요</li>
+                </ul>
+                <p class="text-[11px] text-slate-400 text-center mt-3">‘알림 켜기’를 누르면 브라우저에서 허용 여부를 한 번 더 묻습니다.</p>
+                <div class="flex gap-2 mt-4">
+                    <button id="push-perm-later" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold py-2.5 rounded-xl transition-colors">나중에</button>
+                    <button id="push-perm-allow" type="button" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold py-2.5 rounded-xl transition-colors">알림 켜기</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== 개인정보 처리방침 모달 ===================== -->
+    <div id="privacy-modal" class="hidden fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 max-h-[80vh] flex flex-col">
+            <div class="flex items-center justify-between p-4 border-b border-slate-100 flex-shrink-0">
+                <h3 class="font-bold text-slate-800 text-sm">개인정보 수집·이용 안내</h3>
+                <button onclick="document.getElementById('privacy-modal').classList.add('hidden')"
+                    class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="overflow-y-auto p-4 text-xs text-slate-600 space-y-3 leading-relaxed">
+                <p class="text-[11px] text-slate-400">서울시립마포청소년센터 유스나루는 공간 예약 서비스 운영을 위해 아래와 같이 개인정보를 수집·이용합니다.</p>
+                <table class="w-full border-collapse text-[11px]">
+                    <thead>
+                        <tr class="bg-slate-50">
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">항목</th>
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">수집 목적</th>
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">보유 기간</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="border border-slate-200 px-2 py-1.5">이름(표시이름)</td>
+                            <td class="border border-slate-200 px-2 py-1.5">예약자 식별, 담당자 표시</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr class="bg-slate-50/50">
+                            <td class="border border-slate-200 px-2 py-1.5">아이디</td>
+                            <td class="border border-slate-200 px-2 py-1.5">로그인, 계정 관리</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr>
+                            <td class="border border-slate-200 px-2 py-1.5">휴대폰 번호</td>
+                            <td class="border border-slate-200 px-2 py-1.5">예약 관련 연락, 담당자 확인</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr class="bg-slate-50/50">
+                            <td class="border border-slate-200 px-2 py-1.5">비밀번호 (암호화)</td>
+                            <td class="border border-slate-200 px-2 py-1.5">본인 인증</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 text-[11px] text-amber-700">
+                    수집된 개인정보는 유스나루 공간 예약 시스템 운영 목적 외에 제3자에게 제공하지 않습니다.
+                </div>
+                <p class="text-[11px] text-slate-400">동의를 거부할 권리가 있으나, 거부 시 서비스 이용이 불가합니다. 문의: 서울시립마포청소년센터 유스나루</p>
+            </div>
+            <div class="p-4 border-t border-slate-100 flex-shrink-0">
+                <button onclick="document.getElementById('reg-privacy').checked=true; document.getElementById('privacy-modal').classList.add('hidden')"
+                    class="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold rounded-xl transition-colors">
+                    동의하고 닫기
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== RESERVATION DETAIL DRAWER ===================== -->
+    <div id="reservation-detail-drawer" class="hidden fixed inset-0 z-50">
+        <div class="absolute inset-0 bg-slate-900/30 backdrop-blur-[2px]" data-close-modal="reservation-detail-drawer"
+            onclick="window.closeReservationDetails?.()"></div>
+        <aside
+            class="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col">
+            <div id="reservation-detail-content" class="flex flex-col h-full overflow-y-auto"></div>
+        </aside>
+    </div>
+
+    <!-- ===================== BOOKING MODAL ===================== -->
+    <div id="booking-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" data-close-modal="booking-modal"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-center gap-3">
+                    <div class="bg-teal-50 text-teal-600 p-2 rounded-xl"><i data-lucide="calendar-plus" class="w-5 h-5"></i></div>
+                    <div>
+                        <h2 class="text-base font-black text-slate-900">예약</h2>
+                        <p id="booking-modal-subtitle" class="text-xs text-slate-400 mt-0.5"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-5 flex flex-col gap-3 max-h-[60vh] overflow-y-auto">
+                <!-- Range time selectors (hidden for single booking) -->
+                <div id="booking-range-section" class="hidden flex flex-col gap-3 pb-3 border-b border-slate-100">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1">공간</label>
+                            <select id="bm-room" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">시작</label>
+                                <select id="bm-start" class="w-full px-2 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">종료</label>
+                                <select id="bm-end" class="w-full px-2 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- Common fields -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">수업명 / 활동명</label>
+                    <input id="bm-lesson" type="text" maxlength="30" placeholder="예: 나루지기 정기모임 (생략 가능)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">담당자</label>
+                    <input id="bm-person" type="text" maxlength="20" placeholder="담당자 이름" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">예약 사유 / 목적</label>
+                    <textarea id="bm-reason" rows="2" maxlength="50" placeholder="생략 가능 · 최대 50자" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">메모</label>
+                    <textarea id="bm-memo" rows="2" maxlength="100" placeholder="추가 메모 (생략 가능, 최대 100자)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
+                </div>
+                <!-- 연합활동: 체크 시 참여 동아리를 추가로 선택 (개수 제한 없음) -->
+                <div class="rounded-xl border border-violet-200 bg-violet-50/50 p-3">
+                    <label class="flex items-center gap-2 cursor-pointer">
+                        <input id="bm-coteam-check" type="checkbox" class="rounded accent-violet-600 w-4 h-4">
+                        <span class="text-xs font-bold text-violet-800">🤝 연합활동 (동아리 2개 이상)</span>
+                    </label>
+                    <div id="bm-coteam-wrap" class="hidden mt-3 flex flex-col gap-2">
+                        <p class="text-[10px] text-violet-600">주최: <span id="bm-coteam-host" class="font-bold">활동단 미선택</span></p>
+                        <div id="bm-coteam-rows" class="flex flex-col gap-1.5"></div>
+                        <button id="bm-coteam-add" type="button" class="w-full py-2 rounded-lg text-xs font-bold text-violet-700 bg-white border border-violet-200 hover:bg-violet-50 transition-colors">+ 동아리 추가</button>
+                        <p id="bm-coteam-summary" class="hidden text-[10px] text-violet-700 font-semibold"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button id="bm-cancel" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="bm-submit" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-teal-600 text-white hover:bg-teal-700 transition-colors">예약</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== CANCEL RESERVATION MODAL ===================== -->
+    <div id="cancel-reservation-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" data-close-modal="cancel-reservation-modal"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-start gap-3">
+                    <div class="bg-red-50 text-red-600 p-2 rounded-xl"><i data-lucide="trash-2" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h2 id="cancel-modal-title" class="text-base font-black text-slate-900">예약 취소</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">취소 후 웹과 시트에 반영됩니다</p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-5 space-y-4">
+                <div id="cancel-modal-summary" class="rounded-xl bg-slate-50 border border-slate-100 px-3 py-3"></div>
+                <div id="cancel-reason-wrap" class="hidden">
+                    <label class="block text-xs font-bold text-slate-600 mb-1.5">취소 사유</label>
+                    <textarea id="cancel-reason-input" rows="3" maxlength="50"
+                        class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 resize-none"
+                        placeholder="생략 가능 · 최대 50자"></textarea>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button id="cancel-modal-close"
+                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="cancel-modal-submit"
+                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-red-600 text-white hover:bg-red-700 transition-colors">취소 실행</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== ROOM BLOCK MODAL ===================== -->
+    <div id="room-block-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" onclick="hideModal('room-block-modal')"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-center gap-3">
+                    <div class="bg-purple-50 text-purple-600 p-2 rounded-xl"><i data-lucide="lock" class="w-5 h-5"></i></div>
+                    <div>
+                        <h2 class="text-base font-black text-slate-900">전용 시간 설정</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">특정 활동단만 예약 가능한 시간대 지정</p>
+                    </div>
+                    <button onclick="hideModal('room-block-modal')" class="ml-auto p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+                </div>
+            </div>
+            <div class="p-5 flex flex-col gap-3 max-h-[55vh] overflow-y-auto">
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">요일</label>
+                        <select id="rb-day" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                            <option value="mon">월</option><option value="tue">화</option><option value="wed">수</option>
+                            <option value="thu">목</option><option value="fri">금</option><option value="sat">토</option><option value="sun">일</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">공간</label>
+                        <select id="rb-room" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">시작 시간</label>
+                        <select id="rb-start" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">종료 시간</label>
+                        <select id="rb-end" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">전용 대상</label>
+                    <select id="rb-team" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                        <!-- 활동단 목록은 JS로 채움 -->
+                        <option value="__custom__">기타 (특정 사용자 지정)</option>
+                    </select>
+                </div>
+                <!-- 기타: 특정 사용자 지정 영역 -->
+                <div id="rb-custom-users-wrap" class="hidden flex flex-col gap-2 bg-purple-50 border border-purple-100 rounded-xl p-3">
+                    <div>
+                        <p class="text-[11px] font-bold text-purple-700 mb-1">동아리명 (선택)</p>
+                        <input id="rb-custom-label" type="text" maxlength="30" placeholder="예: 방송국, 댄스부 등" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                    </div>
+                    <p class="text-[11px] font-bold text-purple-700">예약 허용할 사용자 추가</p>
+                    <div class="relative">
+                        <input id="rb-user-search" type="text" placeholder="이름 또는 아이디 검색" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                        <div id="rb-user-dropdown" class="hidden absolute left-0 top-full mt-1 z-50 w-full bg-white border border-slate-200 rounded-xl shadow-xl max-h-36 overflow-y-auto"></div>
+                    </div>
+                    <div id="rb-user-chips" class="flex flex-wrap gap-1 min-h-[24px]">
+                        <span class="text-[10px] text-purple-400">추가한 사용자가 여기에 표시됩니다</span>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">메모 (선택)</label>
+                    <input id="rb-note" type="text" maxlength="50" placeholder="예: 방송국 정기 녹화 시간" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400">
+                </div>
+                <!-- 기존 블록 목록 -->
+                <div>
+                    <p class="text-xs font-bold text-slate-600 mb-2">설정된 전용 시간</p>
+                    <div id="rb-list" class="flex flex-col gap-1.5 max-h-40 overflow-y-auto"></div>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button onclick="hideModal('room-block-modal')" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="rb-submit" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-purple-600 text-white hover:bg-purple-700 transition-colors">추가</button>
+            </div>
+        </div>
+    </div>
+
     <!-- ===================== LOGIN MODAL ===================== -->
     <div id="login-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
         <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-hidden">
-            <!-- Header gradient -->
-            <div class="bg-gradient-to-br from-teal-500 to-teal-600 p-6 text-white">
+            <div class="bg-gradient-to-br from-teal-500 to-teal-600 p-5 text-white">
                 <div class="flex items-center gap-3">
                     <div class="bg-white/20 p-2 rounded-xl"><i data-lucide="calendar-range" class="w-5 h-5"></i></div>
-                    <div>
-                        <h2 class="text-base font-bold">유스나루 예약 시스템</h2>
-                        <p class="text-xs text-teal-100">아이디와 비밀번호로 로그인하세요</p>
-                    </div>
+                    <div><h2 class="text-base font-bold">유스나루 예약 시스템</h2></div>
                 </div>
             </div>
-            <button id="close-login-modal"
-                class="absolute top-4 right-4 text-white/70 hover:text-white transition-colors">
+            <button id="close-login-modal" class="absolute top-4 right-4 text-white/70 hover:text-white transition-colors">
                 <i data-lucide="x" class="w-5 h-5"></i>
             </button>
-            <div class="p-6">
-                <form id="login-form" class="flex flex-col gap-4">
+            <!-- 탭 -->
+            <div class="flex border-b border-slate-100">
+                <button id="ltab-login" onclick="switchLoginTab('login')" class="flex-1 py-2.5 text-xs font-bold transition-all text-teal-600 border-b-2 border-teal-500 bg-teal-50">로그인</button>
+                <button id="ltab-register" onclick="switchLoginTab('register')" class="flex-1 py-2.5 text-xs font-bold transition-all text-slate-400">회원가입</button>
+                <button id="ltab-recover" onclick="switchLoginTab('recover')" class="flex-1 py-2.5 text-xs font-bold transition-all text-slate-400">비밀번호 찾기</button>
+            </div>
+            <!-- 공통 에러 -->
+            <!-- ---- 로그인 폼 ---- -->
+            <div id="lform-login" class="p-5">
+                <form id="login-form" class="flex flex-col gap-3.5">
                     <div>
-                        <label class="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1">
-                            <i data-lucide="user" class="w-3 h-3"></i> 아이디
-                        </label>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">아이디</label>
                         <input id="login-username" type="text" placeholder="아이디를 입력하세요" required autocomplete="username"
-                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 focus:border-transparent transition-all placeholder-slate-300">
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 transition-all placeholder-slate-300">
                     </div>
                     <div>
-                        <label class="block text-xs font-semibold text-slate-600 mb-1.5 flex items-center gap-1">
-                            <i data-lucide="lock" class="w-3 h-3"></i> 비밀번호
-                        </label>
-                        <input id="login-password" type="password" placeholder="비밀번호를 입력하세요" required
-                            autocomplete="current-password"
-                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 focus:border-transparent transition-all placeholder-slate-300">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">비밀번호</label>
+                        <input id="login-password" type="password" placeholder="비밀번호를 입력하세요" required autocomplete="current-password"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 transition-all placeholder-slate-300">
                     </div>
-                    <div id="login-error"
-                        class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
-
+                    <div id="login-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
                     <button id="login-submit-btn" type="submit"
-                        class="w-full bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold py-3 rounded-xl transition-all shadow-sm hover:shadow-md text-sm">
-                        <span class="flex items-center gap-2 justify-center"><i data-lucide="log-in"
-                                class="w-4 h-4"></i> 로그인</span>
+                        class="w-full bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold py-3 rounded-xl transition-all shadow-sm text-sm flex items-center justify-center gap-2">
+                        <i data-lucide="log-in" class="w-4 h-4"></i> 로그인
+                    </button>
+                </form>
+            </div>
+            <!-- ---- 회원가입 폼 ---- -->
+            <div id="lform-register" class="hidden p-5 max-h-[70vh] overflow-y-auto">
+                <form id="register-form" class="flex flex-col gap-3">
+                    <!-- 표시명 미리보기 (자동 계산) -->
+                    <div class="bg-teal-50 border border-teal-200 rounded-xl p-3">
+                        <label class="block text-xs font-semibold text-teal-700 mb-1">표시명 (자동 생성)</label>
+                        <input id="reg-dispname" type="text" readonly placeholder="이름을 입력하면 자동으로 생성됩니다"
+                            class="w-full px-3 py-2 text-sm font-bold text-teal-800 bg-white border border-teal-200 rounded-xl focus:outline-none placeholder-slate-300">
+                        <p id="reg-dispname-hint" class="text-[10px] text-teal-600 mt-1">표시명은 [활동단]/[부서]/[이름] 형식으로 자동 생성됩니다.</p>
+                    </div>
+                    <div id="reg-invite-wrap">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">초대코드 *</label>
+                        <input id="reg-invite" type="text" placeholder="관리자에게 받은 코드 입력" required autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 uppercase tracking-widest">
+                        <p id="reg-invite-status" class="hidden text-[10px] mt-1"></p>
+                    </div>
+                    <!-- 청소년/직원 구분 (초대코드로 결정, 읽기전용 뱃지) -->
+                    <div id="reg-usertype-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">구분</label>
+                        <span id="reg-usertype-badge" class="inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-full"></span>
+                        <input type="hidden" id="reg-usertype" value="youth">
+                    </div>
+                    <!-- 소속 (청소년: 초대코드의 팀, 읽기전용) -->
+                    <div id="reg-team-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">소속 활동단</label>
+                        <input id="reg-teamname" type="text" readonly
+                            class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none text-slate-700">
+                    </div>
+                    <!-- 부서 (청소년: select / 직원: free text) -->
+                    <div id="reg-dept-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">부서</label>
+                        <select id="reg-dept-select" class="hidden w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                        <input id="reg-dept-input" type="text" placeholder="부서명 입력 (선택)" autocomplete="off"
+                            class="hidden w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">아이디 *</label>
+                            <input id="reg-username" type="text" placeholder="영소문자·숫자·_" required autocomplete="off"
+                                class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">이름 *</label>
+                            <input id="reg-name" type="text" placeholder="홍길동" required
+                                class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">비밀번호 * (6자 이상)</label>
+                        <input id="reg-password" type="password" placeholder="비밀번호" required
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">비밀번호 확인 *</label>
+                        <input id="reg-password2" type="password" placeholder="비밀번호 재입력" required
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">연락처 * (휴대폰 번호)</label>
+                        <input id="reg-phone" type="tel" placeholder="010-0000-0000" required autocomplete="tel"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="border-t border-slate-100 pt-3">
+                        <p class="text-[10px] text-slate-400 mb-2">비밀번호 찾기를 위한 보안 질문을 설정하세요</p>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 질문 *</label>
+                        <select id="reg-sec-q" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white">
+                            <option value="">질문 선택...</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 답변 *</label>
+                        <input id="reg-sec-a" type="text" placeholder="답변 입력" required autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <!-- 개인정보동의 -->
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                        <div class="flex items-start gap-2">
+                            <input id="reg-privacy" type="checkbox" class="mt-0.5 rounded accent-teal-600 w-4 h-4 shrink-0">
+                            <label for="reg-privacy" class="text-xs text-slate-600 leading-relaxed cursor-pointer">
+                                <span class="font-semibold text-slate-800">개인정보 수집·이용에 동의합니다.</span> (필수)
+                                <button type="button" onclick="document.getElementById('privacy-modal').classList.remove('hidden')"
+                                    class="ml-1 text-teal-600 underline underline-offset-2 hover:text-teal-800">내용 보기</button>
+                            </label>
+                        </div>
+                    </div>
+                    <div id="reg-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
+                    <button id="reg-submit-btn" type="submit"
+                        class="w-full bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold py-2.5 rounded-xl transition-all text-sm">
+                        회원가입
+                    </button>
+                </form>
+            </div>
+            <!-- ---- 비밀번호 찾기 폼 ---- -->
+            <div id="lform-recover" class="hidden p-5">
+                <div id="rec-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl mb-3"></div>
+                <!-- Step 1: 아이디 입력 -->
+                <form id="rec-step1" class="flex flex-col gap-3" onsubmit="handleRecovery1(event)">
+                    <p class="text-xs text-slate-500">가입 시 등록한 아이디를 입력하세요.</p>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">아이디</label>
+                        <input id="rec-username" type="text" placeholder="아이디 입력" required autocomplete="off"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step1-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">다음</button>
+                </form>
+                <!-- Step 2: 보안 질문 -->
+                <form id="rec-step2" class="hidden flex flex-col gap-3" onsubmit="handleRecovery2(event)">
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
+                        <p class="text-[10px] text-slate-400 mb-0.5">보안 질문</p>
+                        <p id="rec-question-text" class="text-sm font-semibold text-slate-700"></p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">답변</label>
+                        <input id="rec-answer" type="text" placeholder="보안 답변 입력" required autocomplete="off"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step2-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">확인</button>
+                </form>
+                <!-- Step 3: 새 비밀번호 -->
+                <form id="rec-step3" class="hidden flex flex-col gap-3" onsubmit="handleRecovery3(event)">
+                    <p class="text-xs text-slate-500 bg-teal-50 border border-teal-100 rounded-xl px-3 py-2">신원이 확인되었습니다. 새 비밀번호를 입력하세요.</p>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 (6자 이상)</label>
+                        <input id="rec-newpw" type="password" placeholder="새 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 확인</label>
+                        <input id="rec-newpw2" type="password" placeholder="새 비밀번호 재입력" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step3-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">비밀번호 변경</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== CHANGE PASSWORD MODAL ===================== -->
+    <div id="change-pw-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="hideModal('change-pw-modal')"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="bg-gradient-to-br from-slate-700 to-slate-800 p-5 text-white flex items-center gap-3">
+                <div class="bg-white/20 p-2 rounded-xl"><i data-lucide="key-round" class="w-4 h-4"></i></div>
+                <div><h2 class="text-sm font-bold">비밀번호 변경</h2><p class="text-xs text-slate-300">현재 비밀번호 확인 후 변경합니다</p></div>
+            </div>
+            <button onclick="hideModal('change-pw-modal')" class="absolute top-4 right-4 text-white/70 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+            <div class="p-5">
+                <form id="chpw-form" class="flex flex-col gap-3" onsubmit="handlePasswordChange(event)">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">현재 비밀번호</label>
+                        <input id="chpw-current" type="password" placeholder="현재 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 (6자 이상)</label>
+                        <input id="chpw-new" type="password" placeholder="새 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 확인</label>
+                        <input id="chpw-new2" type="password" placeholder="새 비밀번호 재입력" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="border-t border-slate-100 pt-3">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 답변 <span class="text-slate-400 font-normal">(선택 · 비밀번호 찾기 유지용)</span></label>
+                        <input id="chpw-sec-a" type="text" placeholder="가입 시 등록한 보안 답변" autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                    </div>
+                    <div id="chpw-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
+                    <button id="chpw-submit" type="submit"
+                        class="w-full bg-slate-700 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl transition-all text-sm">
+                        비밀번호 변경
                     </button>
                 </form>
             </div>
@@ -1391,7 +849,7 @@
     <div id="fixed-schedule-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
         <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"
             onclick="document.getElementById('fixed-schedule-modal').classList.add('hidden')"></div>
-        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200">
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 max-h-[90vh] overflow-y-auto overscroll-contain">
             <button id="close-fixed-modal"
                 class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors">
                 <i data-lucide="x" class="w-5 h-5"></i>
@@ -1519,6 +977,109 @@
             initLoginErrorObserver();
         }
     </script>
+
+    <!-- ===================== CUSTOM CONFIRM MODAL ===================== -->
+    <div id="confirm-modal" class="hidden fixed inset-0 z-[999] flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" id="confirm-modal-backdrop"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-xs border border-slate-100 overflow-hidden animate-in">
+            <div id="confirm-modal-header" class="h-1.5 w-full bg-amber-400"></div>
+            <div class="p-6">
+                <div class="flex items-start gap-3 mb-4">
+                    <div id="confirm-modal-icon" class="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
+                        <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-500"></i>
+                    </div>
+                    <div>
+                        <h3 id="confirm-modal-title" class="text-sm font-bold text-slate-800 mb-1">확인</h3>
+                        <p id="confirm-modal-msg" class="text-xs text-slate-500 leading-relaxed whitespace-pre-line"></p>
+                    </div>
+                </div>
+                <div class="flex gap-2">
+                    <button id="confirm-modal-cancel" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors">취소</button>
+                    <button id="confirm-modal-ok" class="flex-1 py-2.5 rounded-xl text-sm font-bold text-white transition-colors bg-teal-600 hover:bg-teal-700">확인</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- NOTIFICATION PANEL -->
+    <div id="notif-panel" class="hidden fixed top-14 right-2 sm:right-4 z-[900] w-72 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    </div>
+
+
+    <!-- Mobile Bottom Drawer: Team Selector -->
+    <div id="mobile-drawer-overlay" class="lg:hidden hidden fixed inset-0 z-[90] bg-black/40 backdrop-blur-sm" onclick="closeMobileDrawer()"></div>
+    <div id="mobile-drawer" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[91] bg-white rounded-t-2xl shadow-2xl border-t border-slate-200 flex flex-col" style="max-height: 75dvh;">
+        <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100 shrink-0">
+            <div class="flex gap-1 flex-1">
+                <button id="mobile-dtab-teams" onclick="switchMobileDrawerTab('teams')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-teal-500 text-white transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="users" class="w-3.5 h-3.5"></i> 활동단
+                </button>
+                <button id="mobile-dtab-admin" onclick="switchMobileDrawerTab('admin')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-500 transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="shield" class="w-3.5 h-3.5"></i> 관리자
+                </button>
+                <button id="mobile-dtab-logs" onclick="switchMobileDrawerTab('logs')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-500 transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="activity" class="w-3.5 h-3.5"></i> 로그
+                </button>
+            </div>
+            <button onclick="closeMobileDrawer()" class="ml-2 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 shrink-0"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="overflow-y-auto flex-grow p-3">
+            <div id="mobile-panel-teams">
+                <p class="text-[10px] text-slate-400 mb-2 font-medium">활동단 선택 후 빈 칸 클릭으로 예약</p>
+                <div id="mobile-team-selectors" class="flex flex-col gap-1.5"></div>
+            </div>
+            <div id="mobile-panel-admin" class="hidden">
+                <div id="mobile-admin-section" class="hidden flex flex-col gap-2">
+                    <a href="admin.html" class="w-full flex items-center gap-2 justify-center py-2.5 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-700 text-xs font-bold rounded-xl transition-all">
+                        <i data-lucide="shield" class="w-4 h-4"></i> 관리자 페이지 열기 →
+                    </a>
+                    <button id="mobile-btn-add-fixed" class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-xl transition-all">
+                        <i data-lucide="pin" class="w-3.5 h-3.5"></i> 고정 일정 추가
+                    </button>
+                    <button id="mobile-btn-reset" class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-semibold rounded-xl transition-all">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 주간 리셋
+                    </button>
+                </div>
+                <div id="mobile-admin-locked" class="text-center py-10 text-slate-400">
+                    <i data-lucide="lock" class="w-10 h-10 mx-auto mb-3 opacity-20"></i>
+                    <p class="text-xs font-medium">관리자 로그인 필요</p>
+                </div>
+            </div>
+            <div id="mobile-panel-logs" class="hidden">
+                <div class="flex items-center gap-1.5 mb-3 bg-slate-100 p-1 rounded-lg text-[10px]">
+                    <button onclick="setLogFilter('all')" class="flex-1 py-1 rounded font-bold text-center transition-all bg-white text-teal-700 shadow-xs">전체</button>
+                    <button onclick="setLogFilter('my-res')" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600">내 신청</button>
+                    <button onclick="setLogFilter('my-cancel')" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600">강제취소</button>
+                </div>
+                <div id="mobile-logs-list" class="flex flex-col gap-1.5"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mobile sticky bottom bar -->
+    <div id="mobile-bottom-bar" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[80] bg-white/95 backdrop-blur-sm border-t border-slate-200 px-2 py-1.5 flex items-center gap-1 shadow-lg">
+        <button id="mobile-team-open-btn" onclick="openMobileDrawer('teams')" class="flex-1 min-w-0 flex items-center gap-2 py-2.5 px-3 bg-teal-50 border border-teal-200 text-teal-700 text-sm font-bold rounded-xl transition-all">
+            <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
+            <span id="mobile-bottom-team-label" class="truncate">활동단 선택</span>
+        </button>
+        <button id="mobile-btn-archive" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-violet-600 transition-colors hover:bg-violet-50" title="과거 기록">
+            <i data-lucide="history" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">기록</span>
+        </button>
+        <button id="mobile-btn-export" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-emerald-600 transition-colors hover:bg-emerald-50" title="엑셀 저장">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">엑셀</span>
+        </button>
+        <button onclick="openMobileDrawer('admin')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="관리자">
+            <i data-lucide="shield" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">관리</span>
+        </button>
+        <button onclick="openMobileDrawer('logs')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="로그">
+            <i data-lucide="activity" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">로그</span>
+        </button>
+    </div>
+
 </body>
 
 </html>

@@ -1,5 +1,5 @@
 import S from './state.js';
-import { FLOORS, DAYS, HOURS } from './constants.js';
+import { FLOORS, DAYS, HOURS, EMPTY_SLOT_TEXT } from './constants.js';
 import { esc, getTeam, isAdmin, getWeekDateRange, getWeekId, formatWeekLabel } from './utils.js';
 import { showToast } from './ui.js';
 import { getRoomBlock } from './data.js';
@@ -27,10 +27,28 @@ function simpleRoomItem(room) {
     </button>`;
 }
 
+// 단계 전환 시 스크롤을 맨 위로 되돌린다.
+// 모바일은 body가 실제 스크롤러이므로(index.html: lg:h-screen lg:overflow-hidden),
+// 요일 목록을 아래까지 스크롤한 뒤 다음 단계로 넘어가면 시간 목록이 하단(21시 근처)부터
+// 보이는 문제가 있었다. 단계 컨테이너와 창 스크롤을 함께 초기화해야 09:00부터 뜬다.
+function resetSimpleScroll() {
+    const panel = document.getElementById('simple-mode-panel');
+    ['simple-step-1', 'simple-step-2', 'simple-step-3'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.scrollTop = 0;
+    });
+    if (panel) panel.scrollTop = 0;
+    // 렌더 직후 레이아웃이 확정되기 전에 스크롤하면 되돌아가는 경우가 있어 다음 프레임에도 한 번 더.
+    const toTop = () => window.scrollTo({ top: 0, behavior: 'auto' });
+    toTop();
+    requestAnimationFrame(toTop);
+}
+
 function goSimpleStep(step) {
     S.simpleStep = step;
     if (step === 1) S.simpleRoom = null;
     renderSimpleCurrentStep();
+    resetSimpleScroll();
 }
 
 function renderSimpleBreadcrumb() {
@@ -111,6 +129,7 @@ function shiftSimpleWeek(delta) {
     if (window.navigateToWeek) window.navigateToWeek(newWeekId);
     else { S.currentWeekId = newWeekId; window.subscribeToReservations && window.subscribeToReservations(); }
     renderSimpleStep2();
+    resetSimpleScroll();
 }
 
 function renderSimpleStep2() {
@@ -245,7 +264,7 @@ function renderSimpleStep3() {
 
         return `<button type="button" class="simple-time-free w-full flex items-center justify-between px-3 py-3 rounded-xl border-2 border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50 transition-all" data-hour="${hour}">
             <span class="text-sm font-bold text-slate-700">${hour}</span>
-            <span class="text-[10px] font-bold text-teal-600">예약하기</span>
+            <span class="text-[10px] font-bold" style="color:${EMPTY_SLOT_TEXT}">예약하기</span>
         </button>`;
     }).join('');
 
@@ -309,6 +328,7 @@ function setupSimpleMode() {
             S.simpleRoom = null;
         }
         applySimpleModeUI();
+        resetSimpleScroll();
         if (!S.simpleMode) {
             window.renderTable && window.renderTable();
             window.renderRoomFilterTabs && window.renderRoomFilterTabs();

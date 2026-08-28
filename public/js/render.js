@@ -1,5 +1,5 @@
 import S from './state.js';
-import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE } from './constants.js';
+import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE, EMPTY_SLOT_TEXT } from './constants.js';
 import { esc, getTeam, isAdmin, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, formatTime, renderTagged, setupPersonTagInput, setupTagInput, expandHourRange } from './ui.js';
 import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation, approveRequest, rejectRequest, cancelRequest } from './reservations.js';
@@ -584,7 +584,7 @@ function renderTable() {
                 } else {
                     const canBook = S.currentUser && S.selectedTeamId;
                     td.innerHTML = `<div onclick="${canBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex items-center justify-center rounded-lg border border-dashed ${canBook ? 'border-slate-200 hover:border-teal-400 hover:bg-teal-50 cursor-pointer' : 'border-slate-100'} transition-all group">
-                        ${canBook ? `<span class="text-[9px] text-slate-300 group-hover:text-teal-500 flex items-center gap-0.5 font-semibold"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
+                        ${canBook ? `<span class="text-[9px] group-hover:text-teal-500 flex items-center gap-0.5 font-semibold" style="color:${EMPTY_SLOT_TEXT}"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
                     </div>`;
                 }
                 }

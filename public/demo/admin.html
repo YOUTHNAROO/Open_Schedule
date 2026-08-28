@@ -1,0 +1,226 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>[체험판] 유스나루 관리자 페이지</title>
+  <link rel="shortcut icon" href="/favicon.ico?v=5" type="image/x-icon">
+  <link rel="icon" href="/favicon.png?v=5" type="image/png" sizes="512x512">
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=5">
+  <script src="/env.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script type="importmap">
+  {
+    "imports": {
+      "/js/supabase.js": "/demo/demo-db.js",
+      "./demo-db.js": "/demo/demo-db.js",
+      "./demo-seed.js": "/demo/demo-seed.js"
+    }
+  }
+  </script>
+  <script type="module" src="/demo/demo-ui.js"></script>
+  <style>
+    body{font-family:system-ui,-apple-system,BlinkMacSystemFont,'Apple SD Gothic Neo','Pretendard',sans-serif;background:#f8fafc;color:#0f172a}
+    .tab.active{background:#0f766e;color:#fff;border-color:#0f766e}
+    .chip{display:inline-flex;align-items:center;gap:4px;padding:3px 8px;border-radius:999px;font-size:11px;font-weight:700}
+    .card{background:#fff;border:1px solid #e2e8f0;border-radius:18px;box-shadow:0 1px 2px rgba(15,23,42,.04)}
+  </style>
+</head>
+<body>
+  <div class="max-w-7xl mx-auto px-4 py-4 md:px-6">
+    <header class="card sticky top-0 z-40 px-4 py-3 md:px-5 md:py-4 flex items-center justify-between gap-3 mb-4">
+      <div class="min-w-0">
+        <div class="flex items-center gap-2">
+          <a href="/demo/index.html" class="text-slate-400 hover:text-slate-700" aria-label="뒤로">←</a>
+          <h1 class="text-lg md:text-xl font-black truncate">유스나루 관리자 페이지</h1>
+          <span class="chip bg-amber-100 text-amber-700">체험판</span>
+        </div>
+        <p class="text-xs text-slate-500 mt-1">실제 데이터는 바뀌지 않으며, 새로고침하면 초기 상태로 돌아갑니다.</p>
+      </div>
+      <div class="hidden md:flex items-center gap-2 text-xs text-slate-500">
+        <a href="/demo/community/admin.html" class="px-3 py-2 rounded-xl bg-indigo-50 text-indigo-700 border border-indigo-100 font-bold">커뮤니티 관리</a>
+      </div>
+    </header>
+
+    <section class="grid grid-cols-2 lg:grid-cols-4 gap-3 mb-4" id="stats"></section>
+
+    <nav class="flex flex-wrap gap-2 mb-4">
+      <button class="tab active px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" data-tab="dashboard">대시보드</button>
+      <button class="tab px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" data-tab="users">사용자</button>
+      <button class="tab px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" data-tab="teams">활동단</button>
+      <button class="tab px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" data-tab="codes">초대코드</button>
+      <button class="tab px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-sm font-bold" data-tab="logs">로그</button>
+    </nav>
+
+    <main id="view" class="space-y-4"></main>
+  </div>
+
+  <script type="module">
+    import { dbGetMany, dbInsert, dbUpdate, dbDelete } from '/demo/demo-db.js';
+    import { DEMO_USER } from '/demo/demo-seed.js';
+
+    const $ = s => document.querySelector(s);
+    const $$ = s => [...document.querySelectorAll(s)];
+    let tab = 'dashboard';
+
+    function esc(s){return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+    function time(iso){ if(!iso) return '-'; const d = new Date(iso); return d.toLocaleString('ko-KR',{month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'}); }
+    function toast(msg){ alert(msg); }
+
+    async function loadAll() {
+      const [users, teams, reservations, logs, codes] = await Promise.all([
+        dbGetMany('app_users', {}),
+        dbGetMany('teams', {}),
+        dbGetMany('reservations', {}),
+        dbGetMany('activity_logs', {}, { orderBy:'created_at', asc:false, limit:50 }),
+        dbGetMany('invite_codes', {}, { orderBy:'created_at', asc:false, limit:50 }),
+      ]);
+      return { users, teams, reservations, logs, codes };
+    }
+
+    async function renderStats(data) {
+      const cards = [
+        ['사용자', data.users.length, '현재 데모 계정 수'],
+        ['활동단', data.teams.length, '예약 가능한 활동단'],
+        ['예약', data.reservations.length, '현재 주 샘플 예약'],
+        ['로그', data.logs.length, '최근 활동 기록'],
+      ];
+      $('#stats').innerHTML = cards.map(([k,v,h]) => `
+        <div class="card p-4">
+          <div class="text-xs text-slate-500 font-semibold">${k}</div>
+          <div class="mt-2 text-2xl font-black text-slate-900">${v}</div>
+          <div class="mt-1 text-xs text-slate-400">${h}</div>
+        </div>`).join('');
+    }
+
+    function roleChip(role){
+      const map = {
+        superadmin:'bg-amber-100 text-amber-700',
+        admin:'bg-blue-100 text-blue-700',
+        user:'bg-slate-100 text-slate-700',
+      };
+      return `<span class="chip ${map[role]||map.user}">${esc(role)}</span>`;
+    }
+
+    async function renderDashboard(data) {
+      const recent = data.reservations.slice().sort((a,b)=>String(b.created_at).localeCompare(String(a.created_at))).slice(0,8);
+      $('#view').innerHTML = `
+        <section class="grid lg:grid-cols-2 gap-4">
+          <div class="card p-4">
+            <h2 class="text-sm font-black mb-3">체험판 안내</h2>
+            <ul class="space-y-2 text-sm text-slate-600 leading-relaxed">
+              <li>· 이 페이지는 운영 관리자 화면의 핵심 탭만 체험할 수 있도록 구성했습니다.</li>
+              <li>· 사용자/활동단/초대코드/로그를 직접 추가·수정·삭제해도 실제 서비스엔 영향이 없습니다.</li>
+              <li>· 새로고침하면 초기 샘플 데이터로 돌아갑니다.</li>
+            </ul>
+          </div>
+          <div class="card p-4">
+            <h2 class="text-sm font-black mb-3">최근 예약</h2>
+            <div class="space-y-2">
+              ${recent.map(r => `<div class="flex items-center justify-between gap-2 rounded-xl border border-slate-100 px-3 py-2"><div class="min-w-0"><div class="text-sm font-bold truncate">${esc(r.team_name)} · ${esc(r.room)}</div><div class="text-xs text-slate-500">${esc(r.hour)} · ${esc(r.lesson_name || '-')}</div></div><div class="text-xs text-slate-400 shrink-0">${time(r.created_at)}</div></div>`).join('') || '<div class="text-sm text-slate-400">예약이 없습니다.</div>'}
+            </div>
+          </div>
+        </section>`;
+    }
+
+    async function renderUsers(data) {
+      $('#view').innerHTML = `
+        <section class="card p-4">
+          <div class="flex items-center justify-between gap-3 mb-4">
+            <h2 class="text-sm font-black">사용자</h2>
+            <button id="addUser" class="px-3 py-2 rounded-xl bg-teal-600 text-white text-sm font-bold">샘플 사용자 추가</button>
+          </div>
+          <div class="space-y-2">
+            ${data.users.map(u => `<div class="rounded-2xl border border-slate-100 p-3 flex items-center justify-between gap-3"><div class="min-w-0"><div class="flex items-center gap-2 flex-wrap"><b class="text-sm">${esc(u.display_name || u.name || u.username)}</b>${roleChip(u.role)}</div><div class="text-xs text-slate-500 mt-1">@${esc(u.username)} · ${esc(u.email || '-')}</div></div><div class="flex items-center gap-2 shrink-0"><button class="promote px-2.5 py-1.5 text-xs font-bold rounded-lg bg-blue-50 text-blue-700" data-id="${esc(u.id)}">권한변경</button>${u.id !== DEMO_USER.id ? `<button class="remove-user px-2.5 py-1.5 text-xs font-bold rounded-lg bg-red-50 text-red-700" data-id="${esc(u.id)}">삭제</button>` : ''}</div></div>`).join('')}
+          </div>
+        </section>`;
+      $('#addUser').onclick = async () => {
+        const n = data.users.length + 1;
+        await dbInsert('app_users', { id:`demo-user-${n}`, email:`sample${n}@youthnaroo.local`, username:`sample${n}`, display_name:`샘플사용자${n}`, name:`샘플사용자${n}`, role:'user', allowed_teams:['dahim'], is_active:true, created_by:'demo', data:{} });
+        reload();
+      };
+      $$('.promote').forEach(btn => btn.onclick = async () => {
+        const id = btn.dataset.id;
+        const user = data.users.find(u => u.id === id);
+        const next = user.role === 'user' ? 'admin' : user.role === 'admin' ? 'superadmin' : 'user';
+        await dbUpdate('app_users', { id }, { role: next });
+        reload();
+      });
+      $$('.remove-user').forEach(btn => btn.onclick = async () => { await dbDelete('app_users', { id: btn.dataset.id }); reload(); });
+    }
+
+    async function renderTeams(data) {
+      $('#view').innerHTML = `
+        <section class="card p-4">
+          <div class="flex items-center justify-between gap-3 mb-4">
+            <h2 class="text-sm font-black">활동단</h2>
+            <button id="addTeam" class="px-3 py-2 rounded-xl bg-teal-600 text-white text-sm font-bold">샘플 활동단 추가</button>
+          </div>
+          <div class="grid md:grid-cols-2 gap-3">
+            ${data.teams.map(t => `<div class="rounded-2xl border border-slate-100 p-3"><div class="flex items-start justify-between gap-2"><div><div class="text-sm font-black">${esc(t.name)}</div><div class="text-xs text-slate-500 mt-1">${esc(t.full_type || '-')}</div></div><button class="remove-team px-2.5 py-1.5 text-xs font-bold rounded-lg bg-red-50 text-red-700" data-id="${esc(t.id)}">삭제</button></div><div class="text-xs text-slate-400 mt-3">주요 공간: ${esc((t.typical_rooms || []).join(', ') || '-')}</div></div>`).join('')}
+          </div>
+        </section>`;
+      $('#addTeam').onclick = async () => {
+        const n = data.teams.length + 1;
+        await dbInsert('teams', { id:`demo-team-${n}`, name:`샘플활동단${n}`, full_type:'데모 활동단', team_schedule:'토요일 14:00', typical_rooms:['세미나실'], bg:'bg-teal-100', text_class:'text-teal-800', border_class:'border-teal-300', hex:'#ccfbf1', hex_text:'#115e59', leader_id:'', leader_ids:[], dept_config:{enabled:false,list:[],reserveByDept:false} });
+        reload();
+      };
+      $$('.remove-team').forEach(btn => btn.onclick = async () => { await dbDelete('teams', { id: btn.dataset.id }); reload(); });
+    }
+
+    async function renderCodes(data) {
+      $('#view').innerHTML = `
+        <section class="card p-4">
+          <div class="flex items-center justify-between gap-3 mb-4">
+            <h2 class="text-sm font-black">초대코드</h2>
+            <button id="addCode" class="px-3 py-2 rounded-xl bg-teal-600 text-white text-sm font-bold">샘플 코드 발급</button>
+          </div>
+          <div class="space-y-2">
+            ${(data.codes.length ? data.codes : [{ id:'empty', code:'(없음)', role:'-', is_used:false, allowed_teams:[], expires_at:'' }]).map(c => `<div class="rounded-2xl border border-slate-100 p-3 flex items-center justify-between gap-3"><div><div class="text-sm font-black tracking-wide">${esc(c.code)}</div><div class="text-xs text-slate-500 mt-1">권한 ${esc(c.role || 'user')} · 활동단 ${(c.allowed_teams||[]).join(', ') || '-'}</div></div>${c.id !== 'empty' ? `<button class="remove-code px-2.5 py-1.5 text-xs font-bold rounded-lg bg-red-50 text-red-700" data-id="${esc(c.id)}">삭제</button>` : ''}</div>`).join('')}
+          </div>
+        </section>`;
+      $('#addCode').onclick = async () => {
+        const n = Math.random().toString(36).slice(2,8).toUpperCase();
+        await dbInsert('invite_codes', { code:n, role:'user', is_used:false, allowed_teams:['dahim'], meta:{ userType:'youth' }, expires_at:'', created_at:new Date().toISOString() });
+        reload();
+      };
+      $$('.remove-code').forEach(btn => btn.onclick = async () => { await dbDelete('invite_codes', { id: btn.dataset.id }); reload(); });
+    }
+
+    async function renderLogs(data) {
+      $('#view').innerHTML = `
+        <section class="card p-4">
+          <h2 class="text-sm font-black mb-4">활동 로그</h2>
+          <div class="space-y-2">
+            ${data.logs.map(l => `<div class="rounded-2xl border border-slate-100 p-3"><div class="flex items-center gap-2 flex-wrap"><span class="chip bg-slate-100 text-slate-700">${esc(l.log_type)}</span><b class="text-sm">${esc(l.user_name || '-')}</b></div><div class="text-sm text-slate-700 mt-2">${esc(l.action || '-')}</div><div class="text-xs text-slate-400 mt-1">${time(l.created_at)}</div></div>`).join('') || '<div class="text-sm text-slate-400">로그가 없습니다.</div>'}
+          </div>
+        </section>`;
+    }
+
+    async function render() {
+      const data = await loadAll();
+      await renderStats(data);
+      if (tab === 'dashboard') return renderDashboard(data);
+      if (tab === 'users') return renderUsers(data);
+      if (tab === 'teams') return renderTeams(data);
+      if (tab === 'codes') return renderCodes(data);
+      if (tab === 'logs') return renderLogs(data);
+    }
+
+    function wireTabs() {
+      $$('.tab').forEach(btn => btn.onclick = () => {
+        tab = btn.dataset.tab;
+        $$('.tab').forEach(x => x.classList.toggle('active', x === btn));
+        render();
+      });
+    }
+
+    async function reload() { await render(); }
+    wireTabs();
+    reload();
+    window.demoAdminReload = reload;
+    lucide.createIcons();
+  </script>
+</body>
+</html>

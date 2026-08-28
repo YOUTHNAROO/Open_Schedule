@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://cxgozixnyphebskuhyjk.supabase.co" />
 <title>커뮤니티 관리 · 유스나루</title>
-<link rel="stylesheet" href="assets/everytime.css?v=9" />
+<link rel="stylesheet" href="assets/everytime.css?v=10" />
 <script src="../env.js"></script>
 <style>
   .admin-body{flex:1;overflow-y:auto;padding-bottom:40px}
@@ -110,8 +114,8 @@
     requireLoginOrRedirect, getCurrentUser, getReportedPosts, getRecentPosts,
     getPostReports, getCommunityAuditLogs, deanonymizePost, adminSetPostStatus,
     adminDeletePost, boardName, getChatRoomsForAdmin, getChatMessagesForAdmin
-  } from './community-data.js?v=9';
-  import { esc, timeAgo, toast, emptyHTML, mountOnlineBadge } from './community-ui.js?v=9';
+  } from './community-data.js?v=10';
+  import { esc, timeAgo, toast, emptyHTML, mountOnlineBadge } from './community-ui.js?v=10';
 
   const me = await requireLoginOrRedirect();
   mountOnlineBadge();

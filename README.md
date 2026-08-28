@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="assets/readme/narujigi-logo-horizontal.png" alt="시립마포청소년센터 청소년운영위원회 나루지기 로고" width="720">
+
 # 🏛️ 유스나루 공간 예약 시스템
 
 **서울시립마포청소년센터 유스나루** 활동단 공간 예약 + 청소년 커뮤니티 플랫폼
@@ -285,6 +287,6 @@ supabase functions deploy admin-auth --no-verify-jwt # Edge Function
 
 <div align="center">
 
-© 2026 서울시립마포청소년센터 유스나루
+© 2026 시립마포청소년센터 청소년운영위원회 '나루지기'
 
 </div>

@@ -16,7 +16,7 @@ function initOneSignal() {
 // OneSignal 자체 프롬프트/슬라이드다운(영어·스캠 느낌)은 일절 사용하지 않는다.
 function promptPushPermission() {
     if (!window.__osPushOk) {
-        showToast('푸시 알림을 현재 사용할 수 없습니다. 페이지를 새로고침 후 다시 시도하세요.', 'error');
+        showToast('지금은 알림을 켤 수 없어요. 페이지를 새로고침한 뒤 다시 시도해주세요.', 'error');
         return;
     }
     const modal = document.getElementById('push-permission-modal');
@@ -37,11 +37,11 @@ async function requestNativePushPermission() {
                 try { await OneSignal.User.PushSubscription.optIn(); } catch {}
                 try { if (S.currentUser) await OneSignal.login(S.currentUser.id); } catch {}
             });
-            showToast('알림이 켜졌습니다.', 'success');
+            showToast('알림을 켰어요. 예약 소식이 있으면 알려드릴게요.', 'success');
         } else if (perm === 'denied') {
-            showToast('브라우저에서 알림이 차단되어 있어요. 주소창의 자물쇠 → 알림 허용으로 켤 수 있어요.', 'error');
+            showToast('브라우저에서 알림이 차단돼 있어요. 주소창의 자물쇠 아이콘 → 알림 → 허용으로 바꿀 수 있어요.', 'error');
         }
-    } catch { showToast('알림 설정 중 오류가 발생했습니다.', 'error'); }
+    } catch { showToast('알림을 켜는 중 문제가 생겼어요. 잠시 후 다시 시도해주세요.', 'error'); }
 }
 
 // 모달 버튼 1회 배선

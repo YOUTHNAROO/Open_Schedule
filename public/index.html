@@ -5,6 +5,13 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+      // demo.youthnaroo.xyz 는 동일 배포본의 /demo/ 체험판으로 보낸다.
+      // 운영 도메인/로컬 개발은 그대로 유지한다.
+      if (location.hostname === 'demo.youthnaroo.xyz') {
+        location.replace('/demo/index.html' + location.search + location.hash);
+      }
+    </script>
     <title>유스나루 활동단 공간 예약 시스템</title>
     <meta name="description" content="서울시립마포청소년센터 유스나루 활동단별 활동실 실시간 예약 시스템 v2">
     <link rel="shortcut icon" href="favicon.ico?v=5" type="image/x-icon">
@@ -351,14 +358,20 @@
         <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xs overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
             <div class="bg-gradient-to-br from-teal-500 to-teal-600 px-5 py-5 text-white text-center">
                 <div class="text-3xl mb-1">🔔</div>
-                <h2 class="font-bold text-lg">알림을 받으시겠어요?</h2>
+                <h2 class="font-bold text-lg">예약 알림 켜기</h2>
+                <p class="text-[11px] text-teal-50/90 mt-1">유스나루 공간 예약 시스템</p>
             </div>
             <div class="p-5">
-                <p class="text-sm text-slate-600 leading-relaxed text-center">예약 승인, 일정 변경 등 중요한 소식을<br>앱을 켜두지 않아도 알림으로 받아볼 수 있어요.</p>
-                <p class="text-[11px] text-slate-400 text-center mt-2">‘받기’를 누르면 브라우저의 알림 허용 창이 나타납니다.</p>
+                <p class="text-sm text-slate-600 leading-relaxed text-center">내 예약이 승인되거나 일정이 바뀌었을 때<br>사이트에 접속하지 않아도 알려드려요.</p>
+                <ul class="mt-3 space-y-1.5 text-[12px] text-slate-500">
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>예약 승인·거절, 강제 취소 안내</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>내 예약과 관련된 소식만 보냅니다</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>언제든 브라우저 설정에서 끌 수 있어요</li>
+                </ul>
+                <p class="text-[11px] text-slate-400 text-center mt-3">‘알림 켜기’를 누르면 브라우저에서 허용 여부를 한 번 더 묻습니다.</p>
                 <div class="flex gap-2 mt-4">
                     <button id="push-perm-later" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold py-2.5 rounded-xl transition-colors">나중에</button>
-                    <button id="push-perm-allow" type="button" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold py-2.5 rounded-xl transition-colors">받기</button>
+                    <button id="push-perm-allow" type="button" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold py-2.5 rounded-xl transition-colors">알림 켜기</button>
                 </div>
             </div>
         </div>

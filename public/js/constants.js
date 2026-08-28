@@ -29,6 +29,9 @@ export const FEATURES = {
     reservationApproval: false,  // false: 예약 신청 시 즉시 승인(pending 단계 없음)
 };
 
+// 빈 칸의 '+ 예약' 안내 글씨 색. 기존 text-slate-300(#cbd5e1)은 너무 흐려 가독성이 낮았다.
+export const EMPTY_SLOT_TEXT = '#515A5A';
+
 // 연합활동(동아리 2개 이상) 전용 카드 색상. 단일 동아리 색과 확실히 구분되도록 그라디언트를 쓴다.
 export const CO_TEAM_STYLE = {
     background: 'linear-gradient(135deg,#ede9fe 0%,#fce7f3 100%)',

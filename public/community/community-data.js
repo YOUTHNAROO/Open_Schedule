@@ -22,9 +22,13 @@ import {
   getCountFromServer
 } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 import { getAuth, onAuthStateChanged, signOut } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 // 무과금(Spark) 유지: Firebase Storage(Blaze 필요) 대신 압축 WebP를 Firestore 하위컬렉션에 base64로 저장.
 // 사용자·활동단 데이터는 본체와 동일하게 Supabase(app_users/teams)에서 읽는다(Auth는 Firebase 공유).
+//
+// ⚠ Supabase(esm.sh) 는 최상단 static import 로 두지 않는다.
+// static import 였을 때 esm.sh 응답이 느리거나 실패하면 이 모듈의 평가 자체가 끝나지 않아
+// 페이지 스크립트 전체가 멈췄다(= 커뮤니티가 안 뜨다가 새로고침하면 뜨던 원인).
+// 아래 getSb() 로 최초 사용 시점에만 동적 로드하고, 실패하면 Firestore 폴백으로 계속 진행한다.
 
 /* ─────────────────────────── 초기화 ─────────────────────────── */
 
@@ -42,7 +46,18 @@ const firebaseConfig = {
 const app = getApps().length ? getApp() : initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const auth = getAuth(app);
-const sb = (E.SUPABASE_URL && E.SUPABASE_ANON_KEY) ? createClient(E.SUPABASE_URL, E.SUPABASE_ANON_KEY) : null;
+// Supabase 클라이언트 지연 초기화. 최초 호출에서만 esm.sh 모듈을 받아오고, 결과를 캐시한다.
+// 로드 실패 시 null 을 돌려주므로 호출부의 `if (sb)` 패턴이 그대로 Firestore 폴백으로 이어진다.
+let _sbPromise = null;
+function getSb() {
+  if (!E.SUPABASE_URL || !E.SUPABASE_ANON_KEY) return Promise.resolve(null);
+  if (!_sbPromise) {
+    _sbPromise = import("https://esm.sh/@supabase/supabase-js@2")
+      .then(m => m.createClient(E.SUPABASE_URL, E.SUPABASE_ANON_KEY))
+      .catch(err => { console.warn('[community] Supabase 로드 실패 — Firestore 폴백:', err?.message); return null; });
+  }
+  return _sbPromise;
+}
 
 /* ─────────────────────────── 게시판 정의 (UI 와 일치) ─────────────────────────── */
 
@@ -178,8 +193,13 @@ export function getCurrentUser() {
     const unsub = onAuthStateChanged(auth, async (user) => {
       unsub();
       if (!user) return resolve(null);
+      // 콜백 안에서 예외가 나면 resolve 가 호출되지 않아 이 promise 를 기다리는 페이지가
+      // 영구히 멈췄다(= 커뮤니티가 안 뜨다가 새로고침하면 뜨던 원인 중 하나).
+      // 프로필 보강은 실패해도 로그인 자체는 성립하므로, 최소 정보로라도 반드시 resolve 한다.
+      try {
       // 1순위: Supabase app_users (본체와 동일 소스). 실패 시 Firestore users 폴백(레거시).
       let row = null;
+      const sb = await getSb();
       if (sb) { try { const r = await sb.from('app_users').select('*').eq('id', user.uid).single(); row = r.data || null; } catch {} }
       let data = {};
       if (!row) { try { data = (await getDoc(doc(db, 'users', user.uid))).data() || {}; } catch {} }
@@ -201,6 +221,14 @@ export function getCurrentUser() {
         isAdmin: role === 'admin' || role === 'superadmin',
         isSuperAdmin: role === 'superadmin',
       });
+      } catch (err) {
+        console.warn('[community] 프로필 로드 실패 — 최소 정보로 진행:', err?.message);
+        resolve({
+          uid: user.uid, username: '', nickname: '익명', realName: '',
+          hasCustomNick: false, photoUrl: '', allowedTeams: [],
+          role: 'user', isAdmin: false, isSuperAdmin: false,
+        });
+      }
     });
   });
   return _userPromise;
@@ -314,12 +342,20 @@ export async function createPost({ board, title, content, isAnonymous = true, im
   return postId;
 }
 
-/** 게시글 이미지(data URL) 배열 로드 — 상세 화면용. */
-export async function getPostImages(postId) {
-  try {
-    const snap = await getDocs(query(collection(db, `community_posts/${postId}/images`), orderBy('order', 'asc')));
-    return snap.docs.map(d => d.data().data).filter(Boolean);
-  } catch { return []; }
+/**
+ * 게시글 이미지(data URL) 배열 로드.
+ * 같은 글을 여러 번 요청해도 쿼리는 1회만 나가도록 in-flight promise 를 캐시한다
+ * (피드 재렌더가 잦아 같은 postId 가 반복 조회되던 낭비 제거).
+ * 실패는 캐시하지 않는다 — 다음 시도에서 다시 받아올 수 있어야 하기 때문.
+ */
+const _imgPromiseCache = new Map();
+export function getPostImages(postId) {
+  if (_imgPromiseCache.has(postId)) return _imgPromiseCache.get(postId);
+  const p = getDocs(query(collection(db, `community_posts/${postId}/images`), orderBy('order', 'asc')))
+    .then(snap => snap.docs.map(d => d.data().data).filter(Boolean))
+    .catch(err => { _imgPromiseCache.delete(postId); throw err; });
+  _imgPromiseCache.set(postId, p);
+  return p;
 }
 
 /** 게시판 피드 실시간 구독. cb(posts[]) 호출. unsubscribe 함수 반환. */
@@ -661,6 +697,7 @@ export async function getUserNickname(uid) {
   if (_nickCache.has(uid)) return _nickCache.get(uid);
   let nick = '익명';
   const bare = (s) => String(s || '').split('/').pop().trim(); // 활동단/부서/이름 → 이름(학과 노출 방지)
+  const sb = await getSb();
   if (sb) {
     try { const { data } = await sb.from('app_users').select('display_name,name,data').eq('id', uid).single(); if (data) nick = data.data?.communityNickname || bare(data.name || data.display_name) || '익명'; } catch {}
   }
@@ -953,6 +990,7 @@ export async function getProfileStats() {
 export async function updateMyNickname(nickname) {
   const u = await requireUser();
   nickname = (nickname || '').trim().slice(0, 20);
+  const sb = await getSb();
   if (sb) {
     // app_users.data(jsonb).communityNickname 에 저장(시간표 display_name 은 불변)
     let data = {};
@@ -980,6 +1018,7 @@ export async function updateMyProfile({ nickname, photoDataUrl } = {}) {
   const setNick = nickname !== undefined;
   const setPhoto = photoDataUrl !== undefined;
   const nick = setNick ? (nickname || '').trim().slice(0, 20) : undefined;
+  const sb = await getSb();
   if (sb) {
     let data = {};
     try { const r = await sb.from('app_users').select('data').eq('id', u.uid).single(); data = r.data?.data || {}; } catch {}
@@ -1001,6 +1040,7 @@ export async function updateMyProfile({ nickname, photoDataUrl } = {}) {
 
 /** 활동단 목록(Supabase teams) → [{id, name}]. 게시판 권한 설정용. */
 export async function getTeams() {
+  const sb = await getSb();
   if (!sb) return [];
   try {
     const { data } = await sb.from('teams').select('*').limit(200);
