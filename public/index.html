@@ -491,6 +491,11 @@
                     <label class="block text-xs font-bold text-slate-600 mb-1">담당자</label>
                     <input id="bm-person" type="text" maxlength="20" placeholder="담당자 이름" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
                 </div>
+                <div id="bm-dept-wrap" class="hidden">
+                    <label class="block text-xs font-bold text-slate-600 mb-1">하위부서</label>
+                    <select id="bm-dept" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                    <p id="bm-dept-hint" class="text-[10px] text-slate-400 mt-1"></p>
+                </div>
                 <div>
                     <label class="block text-xs font-bold text-slate-600 mb-1">예약 사유 / 목적</label>
                     <textarea id="bm-reason" rows="2" maxlength="50" placeholder="생략 가능 · 최대 50자" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>

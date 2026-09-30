@@ -234,6 +234,9 @@ firebase.json · .github/workflows/  호스팅 · CI/CD
 
 ## ⚙️ 핵심 구현 포인트
 
+> 운영 팁: `app_settings` 토글 저장이 `42501 / RLS` 에러를 내면 Supabase에서 `public.app_settings`의 RLS를 꺼야 합니다.
+> 예: `alter table public.app_settings disable row level security;`
+
 - **실시간 동기화** — Supabase `postgres_changes` 채널로 예약/알림/고정일정을 즉시 반영. 로그인/로그아웃 시 구독 교체로 메모리 누수 방지.
 - **하이브리드 인증** — Firebase Auth 세션 + Supabase anon 키(RLS). 한 번의 로그인으로 두 앱이 같은 세션을 공유.
 - **무과금 설계** — Cloud Functions·Firebase Storage 미사용. 이미지는 WebP 압축 후 base64로 Firestore 하위컬렉션에 저장.

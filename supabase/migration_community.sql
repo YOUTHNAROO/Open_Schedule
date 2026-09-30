@@ -68,9 +68,19 @@ create table if not exists public.app_settings (
   updated_by text
 );
 
--- 8) 확정 예약에 하위부서 표시 컬럼 추가
+-- 8) 확정 예약에 하위부서/담당자/신청자/병합키 컬럼 추가
 alter table public.reservations
-  add column if not exists department text;
+  add column if not exists department text,
+  add column if not exists dept_mode text,
+  add column if not exists applicant_name text,
+  add column if not exists leader_name text,
+  add column if not exists team_key text;
+
+alter table public.reservation_requests
+  add column if not exists dept_mode text,
+  add column if not exists applicant_name text,
+  add column if not exists leader_name text,
+  add column if not exists team_key text;
 
 -- 9) 새 테이블은 기존 테이블과 동일하게 RLS 비활성(anon 키로 전면 접근).
 --    RLS가 켜져 있으면 .insert().select().single()이 INSERT는 성공해도 SELECT 응답을

@@ -77,6 +77,13 @@ async function dbGetMany(table, match, opts = {}) {
     return data || [];
 }
 
+// Postgres 함수(RPC) 호출. 선착순 원자 예약(reserve_slot) 등 서버 트랜잭션에 사용.
+async function dbRpc(fn, args = {}) {
+    const { data, error } = await supabase.rpc(fn, args);
+    if (error) throw error;
+    return data;
+}
+
 export {
     supabase,
     subscribeTable,
@@ -87,4 +94,5 @@ export {
     dbDelete,
     dbGet,
     dbGetMany,
+    dbRpc,
 };

@@ -1,5 +1,6 @@
 import S from './state.js';
 import { HOURS } from './constants.js';
+import { esc } from './utils.js';
 import { supabase } from './supabase.js';
 
 // 태그(@멘션) 사용자 목록 캐시를 보장. 비어 있으면 즉시 로드(로그인 시점 로드 누락/타이밍 대비).

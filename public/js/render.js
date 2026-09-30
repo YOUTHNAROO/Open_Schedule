@@ -239,10 +239,6 @@ function renderReservationDetails() {
                 </div>
             </div>
         </div>` : '';
-    const leaderBlock = res.userName ? `
-        <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${applicantName ? ` · 신청자: ${esc(applicantName)}` : ''}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>` : '';
-
-
     // 연합활동: 주최 + 참여 동아리 칩 목록
     const coTeamIds = res.coTeamIds || [];
     const coTeamBlock = coTeamIds.length ? `
@@ -279,6 +275,7 @@ function renderReservationDetails() {
                     <p class="text-[11px] font-bold text-teal-600 mb-1">${DAYS.find(d => d.id === S.activeDay)?.fullLabel || S.activeDay} · ${esc(hour)} · ${esc(room)}</p>
                     <h2 class="text-lg font-black text-slate-900 leading-tight">${esc(res.teamName || '예약')}</h2>
                     ${res.department ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5"><span class="text-[10px] font-bold text-teal-700">하위부서</span><span class="text-[11px] font-semibold text-teal-800">${esc(res.department)}</span></div>` : ''}
+                    ${(res.locked || (res.source && res.source !== 'internal')) ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5"><span class="text-[10px] font-bold text-indigo-700">외부 예약</span><span class="text-[11px] font-semibold text-indigo-800">${esc(res.externalPlatform || '다른 플랫폼')}</span></div>` : ''}
                     <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.applicantName ? ` · 신청자: ${esc(res.applicantName)}` : ''}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
                     ${coTeamBlock}
                     ${applicantBlock}
@@ -326,9 +323,15 @@ function renderReservationDetails() {
                 </div>
             </div>` : ''}
             <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1.5">예약 사유</label>
+                <div class="relative">
+                    <textarea id="detail-note" ${noteEditable ? '' : 'disabled'} rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 사유 / 목적">${esc(res.note || '')}</textarea>
+                </div>
+            </div>
+            <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1.5">메모</label>
                 <div class="relative">
-                    <textarea id="detail-note" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 관련 메모 (@로 태그)">${esc(res.note || '')}</textarea>
+                    <textarea id="detail-memo" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="추가 메모 (@로 태그)">${esc(res.memo || '')}</textarea>
                 </div>
             </div>
             ${res.isFixed ? `<div class="rounded-lg bg-blue-50 border border-blue-100 text-blue-700 text-xs px-3 py-2">고정 일정은 관리자 고정 일정 메뉴에서 수정할 수 있습니다.</div>` : ''}
@@ -550,6 +553,7 @@ function renderTable() {
                 const cardVisual = getReservationCardStyle(res, team);
                 td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 shadow-sm relative group text-left transition-all hover:shadow-md hover:-translate-y-0.5 ${cardVisual.className} ${res.isFixed ? 'ring-1 ring-current/20 shadow-md' : ''}" style="${cardVisual.style}${minH}" title="${esc(titleAttr)}">
                     <span class="absolute top-0.5 right-0.5 text-[9px] flex items-center gap-0.5 leading-none">
+                        ${(res.locked || (res.source && res.source !== 'internal')) ? '🌐' : ''}
                         ${res.isFixed ? '🔒' : ''}
                         ${res.note ? '<i data-lucide="message-square" class="w-2.5 h-2.5 opacity-60"></i>' : ''}
                     </span>
