@@ -30,6 +30,13 @@
         { cache: 'reload' }).catch(function(){});
     </script>
     <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
+    <style>
+      /* OneSignal 대시보드가 'Typical Site' 설정이라 아래 init 의 promptOptions 가 무시되고,
+         첫 접속 10초 뒤 영어 구독 슬라이드다운이 자동으로 뜬다. 화면에서 아예 숨긴다.
+         알림 권한은 알림 패널의 '알림 켜기'(js/push.js)로만 요청한다. */
+      #onesignal-slidedown-container,
+      #onesignal-popover-container { display: none !important; }
+    </style>
     <script>
       window.__osPushOk = false;
       window.OneSignalDeferred = window.OneSignalDeferred || [];
@@ -541,6 +548,14 @@
             </div>
             <div class="p-5 space-y-4">
                 <div id="cancel-modal-summary" class="rounded-xl bg-slate-50 border border-slate-100 px-3 py-3"></div>
+                <div id="cancel-slots-wrap" class="hidden">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <label class="block text-xs font-bold text-slate-600">취소할 시간대</label>
+                        <button id="cancel-slots-all" type="button" class="text-[11px] font-bold text-red-600 hover:underline">전체 해제</button>
+                    </div>
+                    <div id="cancel-slots-list" class="grid grid-cols-3 gap-1.5"></div>
+                    <p class="text-[10px] text-slate-400 mt-1.5">남길 시간대는 체크를 풀어 주세요.</p>
+                </div>
                 <div id="cancel-reason-wrap" class="hidden">
                     <label class="block text-xs font-bold text-slate-600 mb-1.5">취소 사유</label>
                     <textarea id="cancel-reason-input" rows="3" maxlength="50"
@@ -552,7 +567,7 @@
                 <button id="cancel-modal-close"
                     class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
                 <button id="cancel-modal-submit"
-                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-red-600 text-white hover:bg-red-700 transition-colors">취소 실행</button>
+                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-red-600 text-white hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors">취소 실행</button>
             </div>
         </div>
     </div>

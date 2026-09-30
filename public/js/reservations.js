@@ -1,7 +1,7 @@
 import { supabase, dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany, dbRpc } from './supabase.js';
 import S from './state.js';
 import { HOURS, ALL_ROOMS, DAYS, FEATURES } from './constants.js';
-import { esc, getTeam, getTeamLeaderName, isAdmin, koErr } from './utils.js';
+import { esc, getTeam, getTeamLeaderName, isAdmin, isSameBookingGroup, koErr } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, expandHourRange, setupPersonTagInput, setupTagInput } from './ui.js';
 import { addActivityLog } from './logging.js';
 import { syncGoogleSheets } from './sheets.js';
@@ -193,6 +193,34 @@ function composeTeamKey(hostTeam, coTeamIds, department = '', { reserveByDept = 
     return [hostKey, ...coTeamIds].join('+');
 }
 
+// 선착순 동시 클릭 안전: DB 트랜잭션(reserve_slot)으로 1명만 성공한다.
+// 자리를 잡았으면 true, 다른 사용자가 먼저 잡았으면 false.
+async function claimSlot(slotRow) {
+    let claimed;
+    try {
+        claimed = await dbRpc('reserve_slot', { p_row: slotRow });
+    } catch (rpcErr) {
+        // reserve_slot 함수가 아직 배포되지 않은 환경에서는 기존 방식으로 폴백.
+        const existing = await dbGet('reservations', { key: slotRow.key, week_id: slotRow.week_id, day_id: slotRow.day_id });
+        if (existing) return false;
+        await dbInsert('reservations', slotRow);
+        return true;
+    }
+    return !(claimed && claimed.ok === false);
+}
+
+// 표에서 한 블록으로 병합돼 보이는 연속 예약(범위 예약)의 시간대 목록. 단일 예약이면 [hour].
+function getBookingGroupHours(hour, room) {
+    const at = h => S.reservations[`${h}-${room}`.replace(/\//g, '_')];
+    const base = at(hour);
+    const idx = HOURS.indexOf(hour);
+    if (!base || idx < 0) return [hour];
+    let start = idx, end = idx;
+    while (start > 0 && isSameBookingGroup(at(HOURS[start - 1]), base)) start--;
+    while (end < HOURS.length - 1 && isSameBookingGroup(at(HOURS[end + 1]), base)) end++;
+    return HOURS.slice(start, end + 1);
+}
+
 // ==================== RESERVATIONS ====================
 function openBookingModal({ hour = null, room = null, isRange = false, preHour = null, preRoom = null } = {}) {
     return new Promise(resolve => {
@@ -350,21 +378,8 @@ async function makeReservation(hour, room) {
             showToast(`${resData.teamName} 예약 신청 완료! 담당자 승인 후 확정됩니다.`, 'info');
         } else {
             if ((S.requests[key] || []).length) throw new Error('이 시간대는 승인 대기 중인 신청이 있습니다.');
-            // 선착순 동시 클릭 안전: DB 트랜잭션(reserve_slot)으로 1명만 성공. 진 쪽은 taken/race.
-            const slotRow = resRowPayload(resData, S.currentWeekId, S.activeDay, key);
-            let claimed;
-            try {
-                claimed = await dbRpc('reserve_slot', { p_row: slotRow });
-            } catch (rpcErr) {
-                // reserve_slot 함수가 아직 배포되지 않은 환경에서는 기존 방식으로 폴백.
-                const existing = await dbGet('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay });
-                if (existing) throw new Error('방금 다른 사용자가 먼저 예약했어요.');
-                await dbInsert('reservations', slotRow);
-                claimed = { ok: true };
-            }
-            if (claimed && claimed.ok === false) {
-                throw new Error('방금 다른 사용자가 먼저 예약했어요. (선착순 마감)');
-            }
+            const won = await claimSlot(resRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            if (!won) throw new Error('방금 다른 사용자가 먼저 예약했어요. (선착순 마감)');
             await addActivityLog('예약_생성', `${S.activeDay} ${hour} ${room}`, null, resData);
             const logParts = [`[예약 신청] ${resData.teamName}`];
             if (coTeamIds.length) logParts.push(`연합활동 ${coTeamIds.length + 1}개 동아리`);
@@ -378,11 +393,16 @@ async function makeReservation(hour, room) {
     } catch (e) { showToast(koErr(e), 'error'); }
 }
 
-function openCancelReservationModal(hour, room, existing, action) {
+// 닫으면 null, 실행하면 { note, hours } 를 돌려준다.
+// groupHours 가 2개 이상(범위 예약)이면 취소할 시간대를 고를 수 있고, 기본값은 전체 선택이다.
+function openCancelReservationModal(hour, room, existing, action, groupHours = [hour]) {
     return new Promise(resolve => {
         const modal = document.getElementById('cancel-reservation-modal');
         const title = document.getElementById('cancel-modal-title');
         const summary = document.getElementById('cancel-modal-summary');
+        const slotsWrap = document.getElementById('cancel-slots-wrap');
+        const slotsList = document.getElementById('cancel-slots-list');
+        const slotsAllBtn = document.getElementById('cancel-slots-all');
         const reasonWrap = document.getElementById('cancel-reason-wrap');
         const reasonInput = document.getElementById('cancel-reason-input');
         const submitBtn = document.getElementById('cancel-modal-submit');
@@ -393,28 +413,63 @@ function openCancelReservationModal(hour, room, existing, action) {
             showConfirm(`[${hour}] ${room}\n${existing.teamName} 예약을 취소하시겠습니까?`, { title: '예약 취소', okText: '취소하기', danger: true })
                 .then(ok => {
                     if (!ok) { resolve(null); return; }
-                    if (needReason) { const reason = prompt('강제 취소 사유(메모)를 입력해 주세요. (생략 가능, 최대 50자)'); resolve(reason === null ? null : reason.trim().slice(0, 50)); }
-                    else { resolve(''); }
+                    if (needReason) { const reason = prompt('강제 취소 사유(메모)를 입력해 주세요. (생략 가능, 최대 50자)'); resolve(reason === null ? null : { note: reason.trim().slice(0, 50), hours: [hour] }); }
+                    else { resolve({ note: '', hours: [hour] }); }
                 });
             return;
         }
 
+        // 시간대 선택 영역이 없는 화면에서는 기존처럼 누른 시간대 1개만 취소한다.
+        const pickable = groupHours.length > 1 && !!slotsWrap && !!slotsList;
+        const lastHour = groupHours[groupHours.length - 1];
+        const timeLabel = pickable ? `${groupHours[0]} ~ ${String(parseInt(lastHour) + 1).padStart(2, '0')}:00` : hour;
+        const pickedHours = () => pickable ? Array.from(slotsList.querySelectorAll('input:checked')).map(cb => cb.value) : [hour];
+        const syncSlots = () => {
+            const n = pickedHours().length;
+            const all = n === groupHours.length;
+            submitBtn.disabled = n === 0;
+            submitBtn.textContent = !pickable ? '취소 실행' : (all ? `전체 취소 (${n}개)` : `${n}개 시간대 취소`);
+            if (slotsAllBtn) slotsAllBtn.textContent = all ? '전체 해제' : '전체 선택';
+        };
+
         if (title) title.textContent = existing.isFixed ? '고정 일정 삭제' : '예약 취소';
-        if (summary) summary.innerHTML = `<div class="font-bold text-slate-900">${esc(existing.teamName)}</div><div class="text-xs text-slate-500 mt-1">${esc(hour)} · ${esc(room)} · ${esc(existing.userName || '예약자 없음')}</div>`;
+        if (summary) summary.innerHTML = `<div class="font-bold text-slate-900">${esc(existing.teamName)}</div><div class="text-xs text-slate-500 mt-1">${esc(timeLabel)} · ${esc(room)} · ${esc(existing.userName || '예약자 없음')}</div>`;
+        slotsWrap?.classList.toggle('hidden', !pickable);
+        if (pickable) {
+            slotsList.innerHTML = groupHours.map(h => `<label class="flex items-center gap-1.5 px-2 py-1.5 rounded-lg border border-slate-200 bg-white text-xs font-semibold text-slate-700 cursor-pointer"><input type="checkbox" value="${esc(h)}" checked class="accent-red-600">${esc(h)}</label>`).join('');
+        }
+        syncSlots();
         if (reasonWrap) reasonWrap.classList.toggle('hidden', !needReason);
         if (reasonInput) { reasonInput.value = ''; reasonInput.placeholder = needReason ? '예: 센터 행사 사용, 중복 예약 정리 등' : '취소 메모'; }
         showModal('cancel-reservation-modal');
         if (needReason && reasonInput) reasonInput.focus();
 
-        const cleanup = result => { hideModal('cancel-reservation-modal'); submitBtn.removeEventListener('click', onSubmit); closeBtn.removeEventListener('click', onClose); modal.removeEventListener('click', onBackdrop); reasonInput?.removeEventListener('keydown', onKeydown); resolve(result); };
-        const onSubmit = () => cleanup(needReason ? (reasonInput?.value || '').trim().slice(0, 50) : '');
+        const cleanup = result => {
+            hideModal('cancel-reservation-modal');
+            submitBtn.removeEventListener('click', onSubmit); closeBtn.removeEventListener('click', onClose); modal.removeEventListener('click', onBackdrop); reasonInput?.removeEventListener('keydown', onKeydown);
+            slotsList?.removeEventListener('change', syncSlots); slotsAllBtn?.removeEventListener('click', onToggleAll);
+            submitBtn.disabled = false;
+            resolve(result);
+        };
+        const onSubmit = () => {
+            const hours = pickedHours();
+            if (!hours.length) return;
+            cleanup({ note: needReason ? (reasonInput?.value || '').trim().slice(0, 50) : '', hours });
+        };
         const onClose = () => cleanup(null);
         const onBackdrop = e => { if (e.target?.dataset?.closeModal === 'cancel-reservation-modal') cleanup(null); };
         const onKeydown = e => { if (e.key === 'Escape') cleanup(null); if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') onSubmit(); };
+        const onToggleAll = () => {
+            const check = pickedHours().length !== groupHours.length;
+            slotsList.querySelectorAll('input').forEach(cb => { cb.checked = check; });
+            syncSlots();
+        };
         submitBtn.addEventListener('click', onSubmit);
         closeBtn.addEventListener('click', onClose);
         modal.addEventListener('click', onBackdrop);
         reasonInput?.addEventListener('keydown', onKeydown);
+        slotsList?.addEventListener('change', syncSlots);
+        slotsAllBtn?.addEventListener('click', onToggleAll);
     });
 }
 
@@ -433,10 +488,15 @@ async function cancelReservation(hour, room) {
     const forced = isAdmin() && existing.userId !== S.currentUser.id;
     const action = existing.isFixed ? '고정일정_삭제' : (forced ? '예약_강제취소' : '예약_취소');
 
-    const cancelNote = await openCancelReservationModal(hour, room, existing, action);
-    if (cancelNote === null) return;
+    // 범위 예약(연속 블록)이면 취소할 시간대를 고르게 한다. 고정 일정은 일정 단위로만 삭제한다.
+    const groupHours = existing.isFixed ? [hour] : getBookingGroupHours(hour, room);
+    const picked = await openCancelReservationModal(hour, room, existing, action, groupHours);
+    if (picked === null) return;
+    const cancelNote = picked.note;
 
     window.isCancellingLocal = true;
+    const cancelled = []; // 실제로 지워진 시간대. 중간에 실패해도 지워진 만큼은 로그·시트에 남긴다.
+    let failure = null;
     try {
         if (existing.isFixed) {
             const rows = await dbGetMany('fixed_schedules', {});
@@ -445,25 +505,44 @@ async function cancelReservation(hour, room) {
             S.fixedSchedules = S.fixedSchedules.filter(fs =>
                 !(fs.day === S.activeDay && fs.room === room && expandHourRange(fs.startHour, fs.endHour).includes(hour))
             );
+            cancelled.push({ hour, res: existing });
         } else {
             const cancelLabel = forced ? '[강제 취소]' : '[예약 취소]';
             const cancelLogMsg = `${cancelLabel} ${S.currentUser.displayName || S.currentUser.username}${cancelNote ? ` · 사유: ${cancelNote}` : ''}`;
-            await addComment(key, cancelLogMsg, { isLog: true });
-            await dbDelete('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay });
-            delete S.rawReservations[key];
+            for (const h of picked.hours) {
+                const slotKey = `${h}-${room}`.replace(/\//g, '_');
+                const target = S.reservations[slotKey];
+                if (!target || target.isFixed) continue;
+                await addComment(slotKey, cancelLogMsg, { isLog: true });
+                await dbDelete('reservations', { key: slotKey, week_id: S.currentWeekId, day_id: S.activeDay });
+                delete S.rawReservations[slotKey];
+                cancelled.push({ hour: h, res: target });
+            }
         }
-        updateMergedReservationsAndRender();
-        const targetDesc = `${S.activeDay} ${hour} ${room} [기존: ${existing.teamName} / 예약자: ${existing.userName}]`;
-        await addActivityLog(action, targetDesc, existing, cancelNote ? { note: cancelNote } : null);
-        notifyTeamLead(existing.teamId, '예약 취소', `${S.activeDay} ${hour} ${room}`);
-        showToast('예약이 취소되었습니다.', 'success');
-        syncGoogleSheets('cancel', S.activeDay, hour, room, existing.teamName, existing.userName, '');
-        window.closeReservationDetails && window.closeReservationDetails();
     } catch (e) {
-        showToast('취소 실패: ' + koErr(e), 'error');
+        failure = e;
+    }
+    try {
+        updateMergedReservationsAndRender();
+        for (const c of cancelled) {
+            const targetDesc = `${S.activeDay} ${c.hour} ${room} [기존: ${c.res.teamName} / 예약자: ${c.res.userName}]`;
+            await addActivityLog(action, targetDesc, c.res, cancelNote ? { note: cancelNote } : null);
+            syncGoogleSheets('cancel', S.activeDay, c.hour, room, c.res.teamName, c.res.userName, '');
+        }
+        if (cancelled.length) notifyTeamLead(existing.teamId, '예약 취소', `${S.activeDay} ${cancelled.map(c => c.hour).join(', ')} ${room}`);
+    } catch (e) {
+        failure = failure || e;
     } finally {
         window.isCancellingLocal = false;
     }
+    if (failure) {
+        showToast(`취소 실패: ${koErr(failure)}${cancelled.length ? ` (${cancelled.length}개는 취소됨)` : ''}`, 'error');
+        return;
+    }
+    if (!cancelled.length) { showToast('이미 취소된 예약입니다.', 'info'); return; }
+    showToast(cancelled.length > 1 ? `${cancelled.length}개 시간대 예약이 취소되었습니다.` : '예약이 취소되었습니다.', 'success');
+    // 상세 패널이 보고 있던 시간대가 남아 있으면 패널은 그대로 둔다.
+    if (cancelled.some(c => c.hour === hour)) window.closeReservationDetails && window.closeReservationDetails();
 }
 
 async function updateReservationDetails() {
@@ -599,7 +678,8 @@ async function showRangeReserveModal(preHour = null, preRoom = null) {
             await dbInsert('reservation_requests', requestRowPayload(resData, S.currentWeekId, S.activeDay, key));
             await addActivityLog('예약_신청', `${S.activeDay} ${hour} ${room}`, null, resData);
         } else {
-            await dbInsert('reservations', resRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            const won = await claimSlot(resRowPayload(resData, S.currentWeekId, S.activeDay, key));
+            if (!won) { skipped.push(hour); continue; }
             await addActivityLog('예약_등록', `${S.activeDay} ${hour} ${room}`, null, resData);
             syncGoogleSheets('reserve', S.activeDay, hour, room, teamLabel, userName || S.currentUser.displayName, note);
         }

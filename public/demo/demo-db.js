@@ -6,7 +6,7 @@
  * 새로고침하면 초기 샘플로 돌아간다.
  *
  * 본체 supabase.js 의 공개 API(supabase / subscribeTable / dbInsert / dbUpsert /
- * dbUpdate / dbDelete / dbGet / dbGetMany)를 동일한 시그니처로 구현한다.
+ * dbUpdate / dbDelete / dbGet / dbGetMany / dbRpc)를 동일한 시그니처로 구현한다.
  */
 import { seedTables } from './demo-seed.js';
 
@@ -228,7 +228,20 @@ async function dbGetMany(table, match, opts = {}) {
   return data || [];
 }
 
+// 본체 dbRpc 대체. 데모는 브라우저 한 곳의 메모리라 경합이 없으므로
+// reserve_slot(선착순 예약) 만 '조회 후 삽입' 으로 흉내낸다.
+async function dbRpc(fn, args = {}) {
+  if (fn === 'reserve_slot') {
+    const row = args.p_row || {};
+    const taken = rowsOf('reservations').some(r => r.week_id === row.week_id && r.day_id === row.day_id && r.key === row.key);
+    if (taken) return { ok: false, reason: 'taken' };
+    const created = await dbInsert('reservations', row);
+    return { ok: true, id: created.id };
+  }
+  throw new Error(`demo: 지원하지 않는 rpc ${fn}`);
+}
+
 export {
   supabase, subscribeTable, fetchAll,
-  dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany,
+  dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany, dbRpc,
 };

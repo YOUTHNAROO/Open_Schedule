@@ -1,6 +1,6 @@
 import S from './state.js';
 import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE, EMPTY_SLOT_TEXT } from './constants.js';
-import { esc, getTeam, isAdmin, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
+import { esc, getTeam, isAdmin, isSameBookingGroup, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, formatTime, renderTagged, setupPersonTagInput, setupTagInput, expandHourRange } from './ui.js';
 import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation, approveRequest, rejectRequest, cancelRequest } from './reservations.js';
 import { addActivityLog } from './logging.js';
@@ -475,7 +475,7 @@ function renderTable() {
         return;
     }
 
-    // 연속 동일 팀 예약 셀 병합 사전 계산
+    // 연속 동일 팀 예약 셀 병합 사전 계산 (담당자·신청자가 다르면 같은 팀이어도 분리)
     const cellSpan = {}; // key -> { rowspan: N } 또는 { skip: true }
     rooms.forEach(room => {
         let i = 0;
@@ -488,7 +488,7 @@ function renderTable() {
                 while (i + count < HOURS.length) {
                     const nk = `${HOURS[i + count]}-${room}`.replace(/\//g, '_');
                     const nr = S.reservations[nk];
-                    if (nr && (nr.teamKey || nr.teamId) === (res.teamKey || res.teamId) && nr.isFixed === res.isFixed) count++;
+                    if (isSameBookingGroup(nr, res)) count++;
                     else break;
                 }
                 if (count > 1) {
