@@ -1,11 +1,11 @@
 import S from './state.js';
-import { FLOORS, DAYS, HOURS } from './constants.js';
+import { FLOORS, DAYS, HOURS, EMPTY_SLOT_TEXT } from './constants.js';
 import { esc, getTeam, isAdmin, getWeekDateRange, getWeekId, formatWeekLabel } from './utils.js';
 import { showToast } from './ui.js';
-import { getRoomBlock } from './data.js';
+import { getRoomBlock, getWebmakerBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 import { makeReservation, showRangeReserveModal } from './reservations.js';
-import { getReservationCardStyle } from './render.js';
+import { getReservationCardStyle, showBookingTypeModal } from './render.js';
 import { updateMobileBottomBar } from './mobile.js';
 
 const MOBILE_BP = 1024;
@@ -27,10 +27,28 @@ function simpleRoomItem(room) {
     </button>`;
 }
 
+// 단계 전환 시 스크롤을 맨 위로 되돌린다.
+// 모바일은 body가 실제 스크롤러이므로(index.html: lg:h-screen lg:overflow-hidden),
+// 요일 목록을 아래까지 스크롤한 뒤 다음 단계로 넘어가면 시간 목록이 하단(21시 근처)부터
+// 보이는 문제가 있었다. 단계 컨테이너와 창 스크롤을 함께 초기화해야 09:00부터 뜬다.
+function resetSimpleScroll() {
+    const panel = document.getElementById('simple-mode-panel');
+    ['simple-step-1', 'simple-step-2', 'simple-step-3'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.scrollTop = 0;
+    });
+    if (panel) panel.scrollTop = 0;
+    // 렌더 직후 레이아웃이 확정되기 전에 스크롤하면 되돌아가는 경우가 있어 다음 프레임에도 한 번 더.
+    const toTop = () => window.scrollTo({ top: 0, behavior: 'auto' });
+    toTop();
+    requestAnimationFrame(toTop);
+}
+
 function goSimpleStep(step) {
     S.simpleStep = step;
     if (step === 1) S.simpleRoom = null;
     renderSimpleCurrentStep();
+    resetSimpleScroll();
 }
 
 function renderSimpleBreadcrumb() {
@@ -111,6 +129,7 @@ function shiftSimpleWeek(delta) {
     if (window.navigateToWeek) window.navigateToWeek(newWeekId);
     else { S.currentWeekId = newWeekId; window.subscribeToReservations && window.subscribeToReservations(); }
     renderSimpleStep2();
+    resetSimpleScroll();
 }
 
 function renderSimpleStep2() {
@@ -162,6 +181,8 @@ function renderSimpleStep2() {
 function canBookSimpleSlot(hour, room) {
     if (!S.currentUser) return false;
     if (!S.selectedTeamId) return false;
+    const wmBlock = getWebmakerBlock(hour, room);
+    if (wmBlock && !isAdmin()) return false;
     const block = getRoomBlock(hour, room);
     if (block && !isAdmin()) {
         const isCustomBlock = block.allowedTeamId === '__custom__';
@@ -181,10 +202,11 @@ function renderSimpleStep3() {
     const day = DAYS.find(d => d.id === S.activeDay);
     if (title) title.textContent = `${S.simpleRoom} · ${day?.fullLabel || S.activeDay}`;
 
-    // 범위 예약: 기존 범위 예약 모달을 재사용(간편모드에서도 동일하게 동작).
+    // 범위 예약은 시간 슬롯을 눌렀을 때 뜨는 방식 선택 팝업에서 고르는 것이 기본 동선이다(PC와 동일).
+    // 상단 버튼은 "빈 시간이 없을 때"도 범위 예약을 열 수 있는 보조 진입점으로 남겨둔다.
     const rangeBtn = document.getElementById('simple-range-btn');
     if (rangeBtn) {
-        rangeBtn.onclick = () => {
+        rangeBtn.onclick = async () => {
             if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
             if (!S.selectedTeamId) { showToast('활동단을 먼저 선택하세요.', 'error'); return; }
             showRangeReserveModal(null, S.simpleRoom);
@@ -207,8 +229,16 @@ function renderSimpleStep3() {
     c.innerHTML = HOURS.map(hour => {
         const key = `${hour}-${S.simpleRoom}`.replace(/\//g, '_');
         const res = S.reservations[key];
+        const wmBlock = getWebmakerBlock(hour, S.simpleRoom);
         const block = getRoomBlock(hour, S.simpleRoom);
         const canBook = !res && canBookSimpleSlot(hour, S.simpleRoom);
+
+        if (!res && wmBlock) {
+            return `<div class="w-full text-left px-3 py-2.5 rounded-xl border-2 border-rose-200 bg-rose-50/80 opacity-85">
+                <div class="flex items-center justify-between"><span class="text-sm font-bold text-rose-700">${hour}</span><span class="text-[9px] font-bold text-rose-600">🚫 ${wmBlock.type === 'holiday' ? '휴일' : '휴일시간'}</span></div>
+                <p class="text-[11px] font-semibold text-rose-600 mt-0.5">${esc(wmBlock.content || '홈페이지 차단')}</p>
+            </div>`;
+        }
 
         if (res) {
             const team = getTeam(res.teamId);
@@ -245,7 +275,7 @@ function renderSimpleStep3() {
 
         return `<button type="button" class="simple-time-free w-full flex items-center justify-between px-3 py-3 rounded-xl border-2 border-dashed border-slate-200 hover:border-teal-400 hover:bg-teal-50 transition-all" data-hour="${hour}">
             <span class="text-sm font-bold text-slate-700">${hour}</span>
-            <span class="text-[10px] font-bold text-teal-600">예약하기</span>
+            <span class="text-[10px] font-bold" style="color:${EMPTY_SLOT_TEXT}">예약하기</span>
         </button>`;
     }).join('');
 
@@ -257,7 +287,11 @@ function renderSimpleStep3() {
                 showToast('이 시간대는 예약할 수 없습니다.', 'error');
                 return;
             }
-            await makeReservation(hour, room);
+            // PC(시간표 빈 칸 클릭)와 동일하게 '단일 예약 / 범위 예약' 선택 팝업을 먼저 띄운다.
+            const type = await showBookingTypeModal(hour, room);
+            if (type === 'single') await makeReservation(hour, room);
+            else if (type === 'range') await showRangeReserveModal(hour, room);
+            else return;
             renderSimpleStep3();
         });
     });
@@ -309,6 +343,7 @@ function setupSimpleMode() {
             S.simpleRoom = null;
         }
         applySimpleModeUI();
+        resetSimpleScroll();
         if (!S.simpleMode) {
             window.renderTable && window.renderTable();
             window.renderRoomFilterTabs && window.renderRoomFilterTabs();

@@ -1,0 +1,1079 @@
+<!DOCTYPE html>
+<html lang="ko">
+<!-- 제작자 / 조민우 / minu@youthnaroo.or.kr / 버그나 코드 수정사항 알려주세요! -->
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <script>
+      if (location.hostname !== 'demo.youthnaroo.xyz' && location.pathname === '/demo/index.html') {
+        // 로컬/서브경로는 그대로 두고, 실제 데모 도메인으로만 굳이 보내지는 않는다.
+      }
+    </script>
+    <title>[체험판] 유스나루 활동단 공간 예약 시스템</title>
+    <meta name="description" content="서울시립마포청소년센터 유스나루 활동단별 활동실 실시간 예약 시스템 v2">
+    <link rel="shortcut icon" href="/favicon.ico?v=5" type="image/x-icon">
+    <link rel="icon" href="/favicon.png?v=5" type="image/png" sizes="512x512">
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png?v=5">
+    <script src="/env.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
+    <script src="/js/custom-select.js"></script>
+    <script src="/js/modal-scroll-lock.js"></script>
+    <!-- 데모 전용: 데이터/인증 계층만 인메모리 구현으로 치환한다.
+         화면·기능 코드(js/*.js)는 운영과 100% 동일한 파일을 그대로 쓴다. -->
+    <script type="importmap">
+    {
+      "imports": {
+        "/js/supabase.js": "/demo/demo-db.js",
+        "/js/firebase.js": "/demo/demo-firebase.js",
+        "./supabase.js": "/demo/demo-db.js",
+        "./firebase.js": "/demo/demo-firebase.js"
+      }
+    }
+    </script>
+    <script type="module" src="/js/app.js"></script>
+    <script type="module" src="/demo/demo-ui.js"></script>
+
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+
+<!-- lg+ 에서만 높이를 확정한다. 그래야 시간표 래퍼(overflow-auto)가 실제 스크롤러가 되어
+     thead 의 sticky top-0 이 동작한다(min-height 만으로는 페이지가 대신 스크롤됨).
+     모바일은 하단바/패딩 레이아웃이 있어 기존 동작을 유지한다. -->
+<body class="bg-slate-50 text-slate-800 min-h-screen lg:h-screen lg:overflow-hidden flex flex-col">
+
+
+
+    <!-- Header -->
+    <header
+        class="bg-white/95 backdrop-blur-sm border-b border-slate-200 py-3 px-4 md:px-6 sticky top-0 z-40 shadow-sm">
+        <div class="max-w-[1700px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 sm:gap-3 min-w-0">
+                <div
+                    class="bg-gradient-to-br from-teal-500 to-teal-600 text-white p-2 rounded-xl shadow-sm flex-shrink-0">
+                    <i data-lucide="calendar-range" class="w-5 h-5"></i>
+                </div>
+                <div class="min-w-0">
+                    <h1 class="text-sm sm:text-base md:text-lg font-bold text-slate-900 leading-tight whitespace-nowrap">유스나루 예약</h1>
+                    <p class="text-[10px] text-slate-400 hidden sm:block truncate">서울시립마포청소년센터 · 실시간 활동실 예약 시스템 v2</p>
+                </div>
+            </div>
+            <!-- 화면 전환·커뮤니티: 모바일 레이아웃(lg 미만)에서는 둘째 줄에 두고, lg 이상에서는 한 줄에 놓는다.
+                 좁은 폭에서 한 줄에 몰아넣으면 버튼이 눌려 글자가 세로로 줄바꿈된다. -->
+            <div class="order-last lg:order-none w-full lg:w-auto lg:ml-auto flex items-center gap-2">
+                <button id="btn-simple-mode-toggle" type="button"
+                    class="hidden lg:hidden flex flex-1 sm:flex-none items-center justify-center gap-1 whitespace-nowrap text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-2 rounded-lg transition-all">
+                    <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
+                    <span>전체보기</span>
+                </button>
+                <a href="community/" id="btn-community"
+                    class="flex flex-1 sm:flex-none items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-2 lg:py-1.5 rounded-lg transition-all">
+                    <i data-lucide="messages-square" class="w-3.5 h-3.5"></i>
+                    <span>커뮤니티</span>
+                </a>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <div class="hidden lg:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-lg whitespace-nowrap">
+                    <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-500"></i>
+                    <span class="text-xs font-semibold text-slate-600" id="week-display">-</span>
+                </div>
+                <button id="btn-archive"
+                    class="hidden lg:flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    <i data-lucide="history" class="w-3.5 h-3.5"></i>
+                    <span class="hidden sm:inline">과거 기록</span>
+                </button>
+                <button id="btn-export"
+                    class="hidden lg:flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    <i data-lucide="download" class="w-3.5 h-3.5"></i>
+                    <span class="hidden sm:inline">엑셀 저장</span>
+                </button>
+                <div id="header-user"></div>
+            </div>
+        </div>
+    </header>
+
+    <!-- Main -->
+    <main class="flex-grow max-w-[1700px] w-full mx-auto p-0 md:p-5 flex flex-col lg:flex-row gap-4 min-h-0">
+
+        <!-- Left Nav Sidebar (collapsible) -->
+        <div id="left-nav-sidebar" class="hidden xl:flex flex-col gap-0 w-56 flex-shrink-0">
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <!-- Month header -->
+                <div class="bg-slate-50 border-b border-slate-200 px-4 py-3">
+                    <div class="flex items-center justify-between mb-3">
+                        <button id="left-nav-prev-month" class="p-1 hover:bg-slate-200 rounded-lg transition-colors"><i data-lucide="chevron-left" class="w-3.5 h-3.5 text-slate-500"></i></button>
+                        <span id="left-nav-month-label" class="text-xs font-bold text-slate-700"></span>
+                        <button id="left-nav-next-month" class="p-1 hover:bg-slate-200 rounded-lg transition-colors"><i data-lucide="chevron-right" class="w-3.5 h-3.5 text-slate-500"></i></button>
+                    </div>
+                    <!-- Mini calendar grid: Su Mo Tu We Th Fr Sa -->
+                    <div class="grid grid-cols-7 gap-0.5 text-center">
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">일</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">월</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">화</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">수</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">목</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">금</div>
+                        <div class="text-[9px] font-bold text-slate-400 py-0.5">토</div>
+                        <div id="left-nav-calendar-grid" class="contents"></div>
+                    </div>
+                </div>
+                <!-- Week list -->
+                <div class="p-2">
+                    <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider px-2 py-1.5">주차</p>
+                    <div id="left-nav-week-list" class="flex flex-col gap-0.5 max-h-[320px] overflow-y-auto scrollbar-thin"></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- Left: Schedule Grid + Mobile Simple Mode -->
+        <div id="schedule-grid-panel"
+            class="flex-grow bg-white md:rounded-2xl border-y md:border border-slate-200 md:shadow-sm overflow-hidden flex flex-col min-w-0 min-h-0">
+            <!-- Day Tabs + Room Filter -->
+            <div id="schedule-toolbar" class="bg-slate-100 p-2 border-b border-slate-200 flex flex-col gap-2">
+                <div class="flex items-center gap-2">
+                    <div id="day-tabs" class="flex gap-1 flex-1 min-w-0"></div>
+                    <button id="btn-left-nav-toggle" class="shrink-0 flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg transition-all xl:hidden">
+                        <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">달력</span>
+                    </button>
+                </div>
+                <div id="room-filter-tabs" class="flex items-center gap-1"></div>
+            </div>
+            <!-- Mobile selected team bar (lg+ hidden, shown only when team selected) -->
+            <div id="mobile-team-bar" class="hidden lg:hidden border-b border-slate-100 px-3 py-1.5 bg-white flex items-center gap-2">
+                <span class="text-[10px] text-slate-400 font-medium shrink-0">선택된 활동단</span>
+                <div id="mobile-team-chip" class="flex-1 min-w-0"></div>
+                <button id="mobile-team-change-btn" class="shrink-0 text-[10px] font-bold text-teal-600 bg-teal-50 border border-teal-200 px-2 py-0.5 rounded-lg">변경</button>
+            </div>
+
+            <!-- Table -->
+            <div class="flex-grow overflow-auto table-scroll" style="min-height: 0;">
+                <table class="w-full border-collapse text-left" style="min-width: 2660px;">
+                    <thead id="schedule-head" class="sticky top-0 z-20 bg-white"></thead>
+                    <tbody id="schedule-body"></tbody>
+                </table>
+            </div>
+
+            <!-- Bottom Bar -->
+            <div
+                class="bg-slate-50 border-t border-slate-200 px-3 py-1.5 flex items-center justify-between gap-3">
+                <div class="flex items-center gap-3">
+                    <div class="flex items-center gap-1 text-[9px] text-slate-400">
+                        <span class="inline-block w-2.5 h-2.5 rounded border-2 border-dashed border-slate-300"></span><span>예약 가능</span>
+                    </div>
+                    <div class="flex items-center gap-1 text-[9px] text-slate-400">
+                        <span class="text-[9px]">🔒</span><span class="hidden sm:inline">고정 일정</span>
+                    </div>
+                </div>
+                <div class="flex items-center gap-1 text-[9px]">
+                    <i data-lucide="zap" class="w-2.5 h-2.5 text-teal-500"></i>
+                    <span class="text-teal-600 font-semibold">실시간 동기화</span>
+                </div>
+            </div>
+        </div>
+
+        <!-- Mobile Simple Mode Panel -->
+        <div id="simple-mode-panel" class="hidden flex-grow bg-white md:rounded-2xl border-y md:border border-slate-200 md:shadow-sm overflow-hidden flex flex-col min-w-0 min-h-0">
+            <div class="bg-slate-50 border-b border-slate-200 px-3 py-2.5 flex items-center gap-2">
+                <button id="simple-back-btn" type="button" class="hidden shrink-0 w-8 h-8 flex items-center justify-center rounded-lg text-slate-500 hover:bg-slate-200 transition-colors" aria-label="뒤로">
+                    <i data-lucide="arrow-left" class="w-4 h-4"></i>
+                </button>
+                <div class="flex-1 min-w-0">
+                    <p class="text-[10px] font-bold text-teal-600 uppercase tracking-wide">간편 예약</p>
+                    <div id="simple-breadcrumb" class="text-xs text-slate-500 truncate"></div>
+                </div>
+            </div>
+            <div id="simple-step-1" class="flex-grow overflow-y-auto p-3">
+                <p class="text-xs text-slate-500 mb-3">예약할 교실을 선택하세요</p>
+                <div id="simple-room-list"></div>
+            </div>
+            <div id="simple-step-2" class="hidden flex-grow overflow-y-auto p-3">
+                <div id="simple-week-nav" class="flex items-center justify-between gap-2 mb-3"></div>
+                <p class="text-xs text-slate-500 mb-3">날짜를 선택하세요</p>
+                <div id="simple-day-list" class="flex flex-col gap-2"></div>
+            </div>
+            <div id="simple-step-3" class="hidden flex-grow overflow-y-auto p-3">
+                <div class="flex items-center justify-between gap-2 mb-3">
+                    <p id="simple-time-title" class="text-sm font-bold text-slate-800 truncate min-w-0"></p>
+                    <button id="simple-range-btn" type="button" class="shrink-0 text-[11px] font-bold text-teal-600 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1.5 rounded-lg transition-colors">범위 예약</button>
+                </div>
+                <div id="simple-time-list" class="flex flex-col gap-2"></div>
+            </div>
+        </div>
+
+        <!-- Right: Side Panel (desktop only) -->
+        <div id="right-side-panel" class="flex flex-col w-full lg:w-72 xl:w-80 flex-shrink-0 gap-3">
+
+            <!-- Side Tabs -->
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="flex border-b border-slate-100">
+                    <button id="tab-teams"
+                        class="flex-1 py-2.5 px-1 text-[11px] font-bold border-b-2 border-teal-500 text-teal-600 flex items-center justify-center gap-1 transition-all">
+                        <i data-lucide="users" class="w-3.5 h-3.5"></i> 활동단
+                    </button>
+                    <button id="tab-admin-side"
+                        class="flex-1 py-2.5 px-1 text-[11px] font-bold border-b-2 border-transparent text-slate-500 flex items-center justify-center gap-1 transition-all">
+                        <i data-lucide="shield" class="w-3.5 h-3.5"></i> 관리자
+                    </button>
+                    <button id="tab-logs-side"
+                        class="flex-1 py-2.5 px-1 text-[11px] font-bold border-b-2 border-transparent text-slate-500 flex items-center justify-center gap-1 transition-all">
+                        <i data-lucide="activity" class="w-3.5 h-3.5"></i> 로그
+                    </button>
+                </div>
+
+                <!-- Teams Panel -->
+                <div id="panel-teams" class="p-3">
+                    <p class="text-[10px] text-slate-400 mb-2 font-medium">활동단 선택 후 빈 칸 클릭으로 예약</p>
+                    <div id="team-selectors"
+                        class="flex flex-col gap-1.5 max-h-[420px] overflow-y-auto scrollbar-thin pr-0.5"></div>
+                </div>
+
+                <!-- Admin Panel -->
+                <div id="panel-admin-side" class="hidden p-3">
+                    <div id="admin-section" class="hidden flex flex-col gap-2">
+                        <a href="/demo/admin.html"
+                            class="w-full flex items-center gap-2 justify-center py-2.5 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-700 text-xs font-bold rounded-xl transition-all">
+                            <i data-lucide="shield" class="w-4 h-4"></i> 관리자 페이지 열기 →
+                        </a>
+                        <button id="btn-add-fixed"
+                            class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-xl transition-all">
+                            <i data-lucide="pin" class="w-3.5 h-3.5"></i> 고정 일정 추가
+                        </button>
+                        <button id="btn-room-block"
+                            class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-700 text-xs font-semibold rounded-xl transition-all">
+                            <i data-lucide="lock" class="w-3.5 h-3.5"></i> 전용 시간 설정
+                        </button>
+                        <button id="btn-reset"
+                            class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-semibold rounded-xl transition-all">
+                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 주간 리셋
+                        </button>
+                        <div
+                            class="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[10px] text-amber-700 leading-relaxed">
+                            <p class="font-bold mb-1">⚠️ 관리자 안내</p>
+                            <ul class="space-y-0.5 list-disc list-inside">
+                                <li>모든 행동이 활동 로그에 기록됩니다</li>
+                                <li>주간 리셋: 일반 예약만 삭제, 고정 유지</li>
+                                <li>상세 관리는 관리자 페이지에서</li>
+                            </ul>
+                        </div>
+                    </div>
+                    <div id="admin-locked" class="text-center py-10 text-slate-400">
+                        <i data-lucide="lock" class="w-10 h-10 mx-auto mb-3 opacity-20"></i>
+                        <p class="text-xs font-medium">관리자 로그인 필요</p>
+                    </div>
+                </div>
+
+                <!-- Logs Panel -->
+                <div id="panel-logs-side" class="hidden p-3">
+                    <div class="flex items-center gap-1.5 mb-3 bg-slate-100 p-1 rounded-lg text-[10px]">
+                        <button onclick="setLogFilter('all')" id="btn-log-all" class="flex-1 py-1 rounded font-bold text-center transition-all bg-white text-teal-700 shadow-xs">전체</button>
+                        <button onclick="setLogFilter('my-res')" id="btn-log-my-res" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600 hover:bg-white/50">내 신청</button>
+                        <button onclick="setLogFilter('my-cancel')" id="btn-log-my-cancel" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600 hover:bg-white/50">강제취소</button>
+                    </div>
+                    <div id="side-logs-list" class="flex flex-col gap-1.5 max-h-[420px] overflow-y-auto scrollbar-thin">
+                        <div class="text-center py-6 text-slate-400">
+                            <i data-lucide="activity" class="w-6 h-6 mx-auto mb-2 opacity-30"></i>
+                            <p class="text-xs">탭 클릭 시 최근 활동 로드</p>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Floor Legend -->
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-3">
+                <h3 class="text-[11px] font-bold text-slate-700 mb-2 flex items-center gap-1.5">
+                    <i data-lucide="map" class="w-3.5 h-3.5 text-slate-400"></i> 공간 분류
+                </h3>
+                <div class="space-y-1.5 text-[10px]">
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-purple-100 border border-purple-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-purple-800">3층</strong><span class="text-slate-500 ml-1">체육관</span>
+                        </div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-teal-100 border border-teal-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-teal-800">지하 1층</strong><span class="text-slate-500 ml-1">건강나루, 피아노나루, 소리나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-sky-100 border border-sky-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-sky-800">1층 프로그램실</strong><span class="text-slate-500 ml-1">상상나루, 생각나루, 창의나루, 세미나실, 키움나루, 사랑나루, 나루지기, 멀티미디어</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-cyan-100 border border-cyan-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-cyan-800">1층 콤마</strong><span class="text-slate-500 ml-1">콤마, 콤마 스튜디오</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-emerald-100 border border-emerald-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-emerald-800">행복동행학교</strong><span class="text-slate-500 ml-1">링키, 행복나루, 동행나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-amber-100 border border-amber-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-amber-800">방과후아카데미</strong><span class="text-slate-500 ml-1">신나루, 빛나루</span></div>
+                    </div>
+                    <div class="flex items-start gap-2"><span
+                            class="w-3 h-3 rounded bg-indigo-100 border border-indigo-300 flex-shrink-0 mt-0.5"></span>
+                        <div><strong class="text-indigo-800">2층 방송문화콘텐츠공작소</strong><span class="text-slate-500 ml-1">미디어나루, 방송나루, 스튜디오M, 스튜디오H</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Team Color Legend (동적 생성) -->
+            <div class="bg-white rounded-xl border border-slate-200 shadow-sm p-3">
+                <h3 class="text-[11px] font-bold text-slate-700 mb-2 flex items-center gap-1.5">
+                    <i data-lucide="palette" class="w-3.5 h-3.5 text-slate-400"></i> 활동단 색상
+                </h3>
+                <div id="team-color-legend" class="grid grid-cols-2 gap-1"></div>
+            </div>
+        </div>
+    </main>
+
+    <footer class="bg-white border-t border-slate-200 py-3 px-6 text-center text-[10px] text-slate-400">
+        <p>© 2026 서울시립마포청소년센터 유스나루 — 공간 예약 시스템 v2.0</p>
+    </footer>
+
+    <!-- Toast -->
+    <div id="toast"
+        class="fixed bottom-6 left-1/2 -translate-x-1/2 opacity-0 translate-y-4 z-[100] flex items-center gap-2 bg-emerald-600 text-white px-5 py-3 rounded-2xl shadow-2xl text-sm font-semibold max-w-sm w-full pointer-events-none">
+        <i id="toast-icon" data-lucide="check-circle" class="w-4 h-4 flex-shrink-0"></i>
+        <span id="toast-msg">알림</span>
+    </div>
+
+    <!-- ===================== 알림 권한 안내 모달 (자체 디자인 · 한국어) ===================== -->
+    <div id="push-permission-modal" class="hidden fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xs overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="bg-gradient-to-br from-teal-500 to-teal-600 px-5 py-5 text-white text-center">
+                <div class="text-3xl mb-1">🔔</div>
+                <h2 class="font-bold text-lg">예약 알림 켜기</h2>
+                <p class="text-[11px] text-teal-50/90 mt-1">유스나루 공간 예약 시스템</p>
+            </div>
+            <div class="p-5">
+                <p class="text-sm text-slate-600 leading-relaxed text-center">내 예약이 승인되거나 일정이 바뀌었을 때<br>사이트에 접속하지 않아도 알려드려요.</p>
+                <ul class="mt-3 space-y-1.5 text-[12px] text-slate-500">
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>예약 승인·거절, 강제 취소 안내</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>내 예약과 관련된 소식만 보냅니다</li>
+                    <li class="flex items-start gap-1.5"><span class="text-teal-500 shrink-0">·</span>언제든 브라우저 설정에서 끌 수 있어요</li>
+                </ul>
+                <p class="text-[11px] text-slate-400 text-center mt-3">‘알림 켜기’를 누르면 브라우저에서 허용 여부를 한 번 더 묻습니다.</p>
+                <div class="flex gap-2 mt-4">
+                    <button id="push-perm-later" type="button" class="flex-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm font-bold py-2.5 rounded-xl transition-colors">나중에</button>
+                    <button id="push-perm-allow" type="button" class="flex-1 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold py-2.5 rounded-xl transition-colors">알림 켜기</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== 개인정보 처리방침 모달 ===================== -->
+    <div id="privacy-modal" class="hidden fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 max-h-[80vh] flex flex-col">
+            <div class="flex items-center justify-between p-4 border-b border-slate-100 flex-shrink-0">
+                <h3 class="font-bold text-slate-800 text-sm">개인정보 수집·이용 안내</h3>
+                <button onclick="document.getElementById('privacy-modal').classList.add('hidden')"
+                    class="p-1 rounded-lg text-slate-400 hover:bg-slate-100 hover:text-slate-600 transition-colors">
+                    <i data-lucide="x" class="w-4 h-4"></i>
+                </button>
+            </div>
+            <div class="overflow-y-auto p-4 text-xs text-slate-600 space-y-3 leading-relaxed">
+                <p class="text-[11px] text-slate-400">서울시립마포청소년센터 유스나루는 공간 예약 서비스 운영을 위해 아래와 같이 개인정보를 수집·이용합니다.</p>
+                <table class="w-full border-collapse text-[11px]">
+                    <thead>
+                        <tr class="bg-slate-50">
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">항목</th>
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">수집 목적</th>
+                            <th class="border border-slate-200 px-2 py-1.5 text-left font-semibold text-slate-700">보유 기간</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="border border-slate-200 px-2 py-1.5">이름(표시이름)</td>
+                            <td class="border border-slate-200 px-2 py-1.5">예약자 식별, 담당자 표시</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr class="bg-slate-50/50">
+                            <td class="border border-slate-200 px-2 py-1.5">아이디</td>
+                            <td class="border border-slate-200 px-2 py-1.5">로그인, 계정 관리</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr>
+                            <td class="border border-slate-200 px-2 py-1.5">휴대폰 번호</td>
+                            <td class="border border-slate-200 px-2 py-1.5">예약 관련 연락, 담당자 확인</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                        <tr class="bg-slate-50/50">
+                            <td class="border border-slate-200 px-2 py-1.5">비밀번호 (암호화)</td>
+                            <td class="border border-slate-200 px-2 py-1.5">본인 인증</td>
+                            <td class="border border-slate-200 px-2 py-1.5 text-slate-500">탈퇴 시 즉시 삭제</td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="bg-amber-50 border border-amber-100 rounded-lg px-3 py-2 text-[11px] text-amber-700">
+                    수집된 개인정보는 유스나루 공간 예약 시스템 운영 목적 외에 제3자에게 제공하지 않습니다.
+                </div>
+                <p class="text-[11px] text-slate-400">동의를 거부할 권리가 있으나, 거부 시 서비스 이용이 불가합니다. 문의: 서울시립마포청소년센터 유스나루</p>
+            </div>
+            <div class="p-4 border-t border-slate-100 flex-shrink-0">
+                <button onclick="document.getElementById('reg-privacy').checked=true; document.getElementById('privacy-modal').classList.add('hidden')"
+                    class="w-full py-2.5 bg-teal-600 hover:bg-teal-700 text-white text-sm font-bold rounded-xl transition-colors">
+                    동의하고 닫기
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== RESERVATION DETAIL DRAWER ===================== -->
+    <div id="reservation-detail-drawer" class="hidden fixed inset-0 z-50">
+        <div class="absolute inset-0 bg-slate-900/30 backdrop-blur-[2px]" data-close-modal="reservation-detail-drawer"
+            onclick="window.closeReservationDetails?.()"></div>
+        <aside
+            class="absolute right-0 top-0 h-full w-full max-w-md bg-white shadow-2xl border-l border-slate-200 flex flex-col">
+            <div id="reservation-detail-content" class="flex flex-col h-full overflow-y-auto"></div>
+        </aside>
+    </div>
+
+    <!-- ===================== BOOKING MODAL ===================== -->
+    <div id="booking-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" data-close-modal="booking-modal"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-center gap-3">
+                    <div class="bg-teal-50 text-teal-600 p-2 rounded-xl"><i data-lucide="calendar-plus" class="w-5 h-5"></i></div>
+                    <div>
+                        <h2 class="text-base font-black text-slate-900">예약</h2>
+                        <p id="booking-modal-subtitle" class="text-xs text-slate-400 mt-0.5"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-5 flex flex-col gap-3 max-h-[60vh] overflow-y-auto">
+                <!-- Range time selectors (hidden for single booking) -->
+                <div id="booking-range-section" class="hidden flex flex-col gap-3 pb-3 border-b border-slate-100">
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-bold text-slate-600 mb-1">공간</label>
+                            <select id="bm-room" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                        </div>
+                        <div class="grid grid-cols-2 gap-1">
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">시작</label>
+                                <select id="bm-start" class="w-full px-2 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                            </div>
+                            <div>
+                                <label class="block text-xs font-bold text-slate-600 mb-1">종료</label>
+                                <select id="bm-end" class="w-full px-2 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+                <!-- Common fields -->
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">수업명 / 활동명</label>
+                    <input id="bm-lesson" type="text" maxlength="30" placeholder="예: 나루지기 정기모임 (생략 가능)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">담당자</label>
+                    <input id="bm-person" type="text" maxlength="20" placeholder="담당자 이름" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">예약 사유 / 목적</label>
+                    <textarea id="bm-reason" rows="2" maxlength="50" placeholder="생략 가능 · 최대 50자" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">메모</label>
+                    <textarea id="bm-memo" rows="2" maxlength="100" placeholder="추가 메모 (생략 가능, 최대 100자)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
+                </div>
+                <!-- 연합활동: 체크 시 참여 동아리를 추가로 선택 (개수 제한 없음) -->
+                <div class="rounded-xl border border-violet-200 bg-violet-50/50 p-3">
+                    <label class="flex items-center gap-2 cursor-pointer">
+                        <input id="bm-coteam-check" type="checkbox" class="rounded accent-violet-600 w-4 h-4">
+                        <span class="text-xs font-bold text-violet-800">🤝 연합활동 (동아리 2개 이상)</span>
+                    </label>
+                    <div id="bm-coteam-wrap" class="hidden mt-3 flex flex-col gap-2">
+                        <p class="text-[10px] text-violet-600">주최: <span id="bm-coteam-host" class="font-bold">활동단 미선택</span></p>
+                        <div id="bm-coteam-rows" class="flex flex-col gap-1.5"></div>
+                        <button id="bm-coteam-add" type="button" class="w-full py-2 rounded-lg text-xs font-bold text-violet-700 bg-white border border-violet-200 hover:bg-violet-50 transition-colors">+ 동아리 추가</button>
+                        <p id="bm-coteam-summary" class="hidden text-[10px] text-violet-700 font-semibold"></p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button id="bm-cancel" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="bm-submit" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-teal-600 text-white hover:bg-teal-700 transition-colors">예약</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== CANCEL RESERVATION MODAL ===================== -->
+    <div id="cancel-reservation-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" data-close-modal="cancel-reservation-modal"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-start gap-3">
+                    <div class="bg-red-50 text-red-600 p-2 rounded-xl"><i data-lucide="trash-2" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h2 id="cancel-modal-title" class="text-base font-black text-slate-900">예약 취소</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">취소 후 웹과 시트에 반영됩니다</p>
+                    </div>
+                </div>
+            </div>
+            <div class="p-5 space-y-4">
+                <div id="cancel-modal-summary" class="rounded-xl bg-slate-50 border border-slate-100 px-3 py-3"></div>
+                <div id="cancel-slots-wrap" class="hidden">
+                    <div class="flex items-center justify-between mb-1.5">
+                        <label class="block text-xs font-bold text-slate-600">취소할 시간대</label>
+                        <button id="cancel-slots-all" type="button" class="text-[11px] font-bold text-red-600 hover:underline">전체 해제</button>
+                    </div>
+                    <div id="cancel-slots-list" class="grid grid-cols-3 gap-1.5"></div>
+                    <p class="text-[10px] text-slate-400 mt-1.5">남길 시간대는 체크를 풀어 주세요.</p>
+                </div>
+                <div id="cancel-reason-wrap" class="hidden">
+                    <label class="block text-xs font-bold text-slate-600 mb-1.5">취소 사유</label>
+                    <textarea id="cancel-reason-input" rows="3" maxlength="50"
+                        class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-red-400 resize-none"
+                        placeholder="생략 가능 · 최대 50자"></textarea>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button id="cancel-modal-close"
+                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="cancel-modal-submit"
+                    class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-red-600 text-white hover:bg-red-700 disabled:bg-slate-200 disabled:text-slate-400 transition-colors">취소 실행</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== ROOM BLOCK MODAL ===================== -->
+    <div id="room-block-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-slate-900/45 backdrop-blur-sm" onclick="hideModal('room-block-modal')"></div>
+        <div class="relative bg-white w-full max-w-sm rounded-2xl border border-slate-200 shadow-2xl overflow-hidden">
+            <div class="p-5 border-b border-slate-100">
+                <div class="flex items-center gap-3">
+                    <div class="bg-purple-50 text-purple-600 p-2 rounded-xl"><i data-lucide="lock" class="w-5 h-5"></i></div>
+                    <div>
+                        <h2 class="text-base font-black text-slate-900">전용 시간 설정</h2>
+                        <p class="text-xs text-slate-400 mt-0.5">특정 활동단만 예약 가능한 시간대 지정</p>
+                    </div>
+                    <button onclick="hideModal('room-block-modal')" class="ml-auto p-1.5 rounded-lg text-slate-400 hover:bg-slate-100"><i data-lucide="x" class="w-4 h-4"></i></button>
+                </div>
+            </div>
+            <div class="p-5 flex flex-col gap-3 max-h-[55vh] overflow-y-auto">
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">요일</label>
+                        <select id="rb-day" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                            <option value="mon">월</option><option value="tue">화</option><option value="wed">수</option>
+                            <option value="thu">목</option><option value="fri">금</option><option value="sat">토</option><option value="sun">일</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">공간</label>
+                        <select id="rb-room" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">시작 시간</label>
+                        <select id="rb-start" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-slate-600 mb-1">종료 시간</label>
+                        <select id="rb-end" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white"></select>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">전용 대상</label>
+                    <select id="rb-team" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                        <!-- 활동단 목록은 JS로 채움 -->
+                        <option value="__custom__">기타 (특정 사용자 지정)</option>
+                    </select>
+                </div>
+                <!-- 기타: 특정 사용자 지정 영역 -->
+                <div id="rb-custom-users-wrap" class="hidden flex flex-col gap-2 bg-purple-50 border border-purple-100 rounded-xl p-3">
+                    <div>
+                        <p class="text-[11px] font-bold text-purple-700 mb-1">동아리명 (선택)</p>
+                        <input id="rb-custom-label" type="text" maxlength="30" placeholder="예: 방송국, 댄스부 등" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                    </div>
+                    <p class="text-[11px] font-bold text-purple-700">예약 허용할 사용자 추가</p>
+                    <div class="relative">
+                        <input id="rb-user-search" type="text" placeholder="이름 또는 아이디 검색" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-400 bg-white">
+                        <div id="rb-user-dropdown" class="hidden absolute left-0 top-full mt-1 z-50 w-full bg-white border border-slate-200 rounded-xl shadow-xl max-h-36 overflow-y-auto"></div>
+                    </div>
+                    <div id="rb-user-chips" class="flex flex-wrap gap-1 min-h-[24px]">
+                        <span class="text-[10px] text-purple-400">추가한 사용자가 여기에 표시됩니다</span>
+                    </div>
+                </div>
+                <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">메모 (선택)</label>
+                    <input id="rb-note" type="text" maxlength="50" placeholder="예: 방송국 정기 녹화 시간" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-purple-400">
+                </div>
+                <!-- 기존 블록 목록 -->
+                <div>
+                    <p class="text-xs font-bold text-slate-600 mb-2">설정된 전용 시간</p>
+                    <div id="rb-list" class="flex flex-col gap-1.5 max-h-40 overflow-y-auto"></div>
+                </div>
+            </div>
+            <div class="p-4 bg-slate-50 border-t border-slate-100 flex gap-2">
+                <button onclick="hideModal('room-block-modal')" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition-colors">닫기</button>
+                <button id="rb-submit" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-purple-600 text-white hover:bg-purple-700 transition-colors">추가</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== LOGIN MODAL ===================== -->
+    <div id="login-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-hidden">
+            <div class="bg-gradient-to-br from-teal-500 to-teal-600 p-5 text-white">
+                <div class="flex items-center gap-3">
+                    <div class="bg-white/20 p-2 rounded-xl"><i data-lucide="calendar-range" class="w-5 h-5"></i></div>
+                    <div><h2 class="text-base font-bold">유스나루 예약 시스템</h2></div>
+                </div>
+            </div>
+            <button id="close-login-modal" class="absolute top-4 right-4 text-white/70 hover:text-white transition-colors">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+            <!-- 탭 -->
+            <div class="flex border-b border-slate-100">
+                <button id="ltab-login" onclick="switchLoginTab('login')" class="flex-1 py-2.5 text-xs font-bold transition-all text-teal-600 border-b-2 border-teal-500 bg-teal-50">로그인</button>
+                <button id="ltab-register" onclick="switchLoginTab('register')" class="flex-1 py-2.5 text-xs font-bold transition-all text-slate-400">회원가입</button>
+                <button id="ltab-recover" onclick="switchLoginTab('recover')" class="flex-1 py-2.5 text-xs font-bold transition-all text-slate-400">비밀번호 찾기</button>
+            </div>
+            <!-- 공통 에러 -->
+            <!-- ---- 로그인 폼 ---- -->
+            <div id="lform-login" class="p-5">
+                <form id="login-form" class="flex flex-col gap-3.5">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">아이디</label>
+                        <input id="login-username" type="text" placeholder="아이디를 입력하세요" required autocomplete="username"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 transition-all placeholder-slate-300">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1.5">비밀번호</label>
+                        <input id="login-password" type="password" placeholder="비밀번호를 입력하세요" required autocomplete="current-password"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 transition-all placeholder-slate-300">
+                    </div>
+                    <div id="login-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
+                    <button id="login-submit-btn" type="submit"
+                        class="w-full bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold py-3 rounded-xl transition-all shadow-sm text-sm flex items-center justify-center gap-2">
+                        <i data-lucide="log-in" class="w-4 h-4"></i> 로그인
+                    </button>
+                </form>
+            </div>
+            <!-- ---- 회원가입 폼 ---- -->
+            <div id="lform-register" class="hidden p-5 max-h-[70vh] overflow-y-auto">
+                <form id="register-form" class="flex flex-col gap-3">
+                    <!-- 표시명 미리보기 (자동 계산) -->
+                    <div class="bg-teal-50 border border-teal-200 rounded-xl p-3">
+                        <label class="block text-xs font-semibold text-teal-700 mb-1">표시명 (자동 생성)</label>
+                        <input id="reg-dispname" type="text" readonly placeholder="이름을 입력하면 자동으로 생성됩니다"
+                            class="w-full px-3 py-2 text-sm font-bold text-teal-800 bg-white border border-teal-200 rounded-xl focus:outline-none placeholder-slate-300">
+                        <p id="reg-dispname-hint" class="text-[10px] text-teal-600 mt-1">표시명은 [활동단]/[부서]/[이름] 형식으로 자동 생성됩니다.</p>
+                    </div>
+                    <div id="reg-invite-wrap">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">초대코드 *</label>
+                        <input id="reg-invite" type="text" placeholder="관리자에게 받은 코드 입력" required autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 uppercase tracking-widest">
+                        <p id="reg-invite-status" class="hidden text-[10px] mt-1"></p>
+                    </div>
+                    <!-- 청소년/직원 구분 (초대코드로 결정, 읽기전용 뱃지) -->
+                    <div id="reg-usertype-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">구분</label>
+                        <span id="reg-usertype-badge" class="inline-flex items-center gap-1 text-xs font-bold px-3 py-1.5 rounded-full"></span>
+                        <input type="hidden" id="reg-usertype" value="youth">
+                    </div>
+                    <!-- 소속 (청소년: 초대코드의 팀, 읽기전용) -->
+                    <div id="reg-team-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">소속 활동단</label>
+                        <input id="reg-teamname" type="text" readonly
+                            class="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none text-slate-700">
+                    </div>
+                    <!-- 부서 (청소년: select / 직원: free text) -->
+                    <div id="reg-dept-wrap" class="hidden">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">부서</label>
+                        <select id="reg-dept-select" class="hidden w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white"></select>
+                        <input id="reg-dept-input" type="text" placeholder="부서명 입력 (선택)" autocomplete="off"
+                            class="hidden w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">아이디 *</label>
+                            <input id="reg-username" type="text" placeholder="영소문자·숫자·_" required autocomplete="off"
+                                class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">이름 *</label>
+                            <input id="reg-name" type="text" placeholder="홍길동" required
+                                class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">비밀번호 * (6자 이상)</label>
+                        <input id="reg-password" type="password" placeholder="비밀번호" required
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">비밀번호 확인 *</label>
+                        <input id="reg-password2" type="password" placeholder="비밀번호 재입력" required
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">연락처 * (휴대폰 번호)</label>
+                        <input id="reg-phone" type="tel" placeholder="010-0000-0000" required autocomplete="tel"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="border-t border-slate-100 pt-3">
+                        <p class="text-[10px] text-slate-400 mb-2">비밀번호 찾기를 위한 보안 질문을 설정하세요</p>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 질문 *</label>
+                        <select id="reg-sec-q" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 bg-white">
+                            <option value="">질문 선택...</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 답변 *</label>
+                        <input id="reg-sec-a" type="text" placeholder="답변 입력" required autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <!-- 개인정보동의 -->
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl p-3">
+                        <div class="flex items-start gap-2">
+                            <input id="reg-privacy" type="checkbox" class="mt-0.5 rounded accent-teal-600 w-4 h-4 shrink-0">
+                            <label for="reg-privacy" class="text-xs text-slate-600 leading-relaxed cursor-pointer">
+                                <span class="font-semibold text-slate-800">개인정보 수집·이용에 동의합니다.</span> (필수)
+                                <button type="button" onclick="document.getElementById('privacy-modal').classList.remove('hidden')"
+                                    class="ml-1 text-teal-600 underline underline-offset-2 hover:text-teal-800">내용 보기</button>
+                            </label>
+                        </div>
+                    </div>
+                    <div id="reg-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
+                    <button id="reg-submit-btn" type="submit"
+                        class="w-full bg-gradient-to-r from-teal-500 to-teal-600 hover:from-teal-600 hover:to-teal-700 text-white font-bold py-2.5 rounded-xl transition-all text-sm">
+                        회원가입
+                    </button>
+                </form>
+            </div>
+            <!-- ---- 비밀번호 찾기 폼 ---- -->
+            <div id="lform-recover" class="hidden p-5">
+                <div id="rec-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl mb-3"></div>
+                <!-- Step 1: 아이디 입력 -->
+                <form id="rec-step1" class="flex flex-col gap-3" onsubmit="handleRecovery1(event)">
+                    <p class="text-xs text-slate-500">가입 시 등록한 아이디를 입력하세요.</p>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">아이디</label>
+                        <input id="rec-username" type="text" placeholder="아이디 입력" required autocomplete="off"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step1-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">다음</button>
+                </form>
+                <!-- Step 2: 보안 질문 -->
+                <form id="rec-step2" class="hidden flex flex-col gap-3" onsubmit="handleRecovery2(event)">
+                    <div class="bg-slate-50 border border-slate-200 rounded-xl px-3 py-2.5">
+                        <p class="text-[10px] text-slate-400 mb-0.5">보안 질문</p>
+                        <p id="rec-question-text" class="text-sm font-semibold text-slate-700"></p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">답변</label>
+                        <input id="rec-answer" type="text" placeholder="보안 답변 입력" required autocomplete="off"
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step2-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">확인</button>
+                </form>
+                <!-- Step 3: 새 비밀번호 -->
+                <form id="rec-step3" class="hidden flex flex-col gap-3" onsubmit="handleRecovery3(event)">
+                    <p class="text-xs text-slate-500 bg-teal-50 border border-teal-100 rounded-xl px-3 py-2">신원이 확인되었습니다. 새 비밀번호를 입력하세요.</p>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 (6자 이상)</label>
+                        <input id="rec-newpw" type="password" placeholder="새 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 확인</label>
+                        <input id="rec-newpw2" type="password" placeholder="새 비밀번호 재입력" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <button id="rec-step3-btn" type="submit"
+                        class="w-full bg-teal-600 hover:bg-teal-700 text-white font-bold py-2.5 rounded-xl text-sm">비밀번호 변경</button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== CHANGE PASSWORD MODAL ===================== -->
+    <div id="change-pw-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm" onclick="hideModal('change-pw-modal')"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-sm border border-slate-200 overflow-x-hidden overflow-y-auto max-h-[90vh] overscroll-contain">
+            <div class="bg-gradient-to-br from-slate-700 to-slate-800 p-5 text-white flex items-center gap-3">
+                <div class="bg-white/20 p-2 rounded-xl"><i data-lucide="key-round" class="w-4 h-4"></i></div>
+                <div><h2 class="text-sm font-bold">비밀번호 변경</h2><p class="text-xs text-slate-300">현재 비밀번호 확인 후 변경합니다</p></div>
+            </div>
+            <button onclick="hideModal('change-pw-modal')" class="absolute top-4 right-4 text-white/70 hover:text-white"><i data-lucide="x" class="w-5 h-5"></i></button>
+            <div class="p-5">
+                <form id="chpw-form" class="flex flex-col gap-3" onsubmit="handlePasswordChange(event)">
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">현재 비밀번호</label>
+                        <input id="chpw-current" type="password" placeholder="현재 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 (6자 이상)</label>
+                        <input id="chpw-new" type="password" placeholder="새 비밀번호" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">새 비밀번호 확인</label>
+                        <input id="chpw-new2" type="password" placeholder="새 비밀번호 재입력" required
+                            class="w-full px-3 py-2.5 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400">
+                    </div>
+                    <div class="border-t border-slate-100 pt-3">
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">보안 답변 <span class="text-slate-400 font-normal">(선택 · 비밀번호 찾기 유지용)</span></label>
+                        <input id="chpw-sec-a" type="text" placeholder="가입 시 등록한 보안 답변" autocomplete="off"
+                            class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 placeholder-slate-300">
+                    </div>
+                    <div id="chpw-error" class="hidden bg-red-50 border border-red-200 text-red-600 text-xs px-3 py-2 rounded-xl"></div>
+                    <button id="chpw-submit" type="submit"
+                        class="w-full bg-slate-700 hover:bg-slate-800 text-white font-bold py-2.5 rounded-xl transition-all text-sm">
+                        비밀번호 변경
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== FIXED SCHEDULE MODAL ===================== -->
+    <div id="fixed-schedule-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/50 backdrop-blur-sm"
+            onclick="document.getElementById('fixed-schedule-modal').classList.add('hidden')"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-md border border-slate-200 max-h-[90vh] overflow-y-auto overscroll-contain">
+            <button id="close-fixed-modal"
+                class="absolute top-4 right-4 text-slate-400 hover:text-slate-600 transition-colors">
+                <i data-lucide="x" class="w-5 h-5"></i>
+            </button>
+            <div class="p-6">
+                <div class="flex items-center gap-3 mb-5">
+                    <div class="bg-blue-100 text-blue-600 p-2.5 rounded-xl"><i data-lucide="pin" class="w-5 h-5"></i>
+                    </div>
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900">고정 일정 추가</h2>
+                        <p class="text-xs text-slate-400">관리자 전용 · 시간 범위 설정</p>
+                    </div>
+                </div>
+                <form id="fixed-schedule-form" class="flex flex-col gap-3">
+                    <div class="grid grid-cols-2 gap-3">
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">활동단 <span
+                                    class="text-red-400">*</span></label>
+                            <select id="fs-team" required
+                                class="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"></select>
+                        </div>
+                        <div>
+                            <label class="block text-xs font-semibold text-slate-600 mb-1">요일 <span
+                                    class="text-red-400">*</span></label>
+                            <select id="fs-day" required
+                                class="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"></select>
+                        </div>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">장소 <span
+                                class="text-red-400">*</span></label>
+                        <select id="fs-room" required
+                            class="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"></select>
+                    </div>
+                    <!-- Time range -->
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">시간 범위 <span
+                                class="text-red-400">*</span></label>
+                        <div class="flex items-center gap-2">
+                            <select id="fs-start-hour" required
+                                class="flex-1 px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"></select>
+                            <span class="text-sm font-bold text-slate-400">~</span>
+                            <select id="fs-end-hour" required
+                                class="flex-1 px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 bg-white"></select>
+                        </div>
+                        <p class="text-[9px] text-slate-400 mt-1.5 bg-blue-50 px-2 py-1 rounded-lg">💡 예: 14:00 ~ 17:00
+                            → 14시, 15시, 16시 슬롯 자동 고정</p>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-semibold text-slate-600 mb-1">메모 (선택)</label>
+                        <input id="fs-note" type="text" placeholder="예: 매주 고정, 2·4주 고정 등"
+                            class="w-full px-2.5 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-400 placeholder-slate-300">
+                    </div>
+                    <button type="submit"
+                        class="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-2.5 rounded-xl transition-all text-sm flex items-center justify-center gap-2 mt-1 shadow-sm">
+                        <i data-lucide="pin" class="w-4 h-4"></i> 고정 일정 추가
+                    </button>
+                </form>
+            </div>
+        </div>
+    </div>
+
+    <!-- ===================== ARCHIVE VIEWER MODAL ===================== -->
+    <div id="archive-modal" class="hidden fixed inset-0 z-50 flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/60 backdrop-blur-sm"
+            onclick="document.getElementById('archive-modal').classList.add('hidden')"></div>
+        <div
+            class="relative bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[88vh] flex flex-col border border-slate-200">
+            <div class="flex items-center justify-between p-5 border-b border-slate-200 flex-shrink-0">
+                <div class="flex items-center gap-3">
+                    <div class="bg-violet-100 text-violet-600 p-2.5 rounded-xl"><i data-lucide="history"
+                            class="w-5 h-5"></i></div>
+                    <div>
+                        <h2 class="text-base font-bold text-slate-900">과거 기록 조회</h2>
+                        <p class="text-xs text-slate-400">주간 리셋 후 보관된 예약 이력을 확인합니다</p>
+                    </div>
+                </div>
+                <button id="close-archive-modal" class="text-slate-400 hover:text-slate-600 transition-colors">
+                    <i data-lucide="x" class="w-5 h-5"></i>
+                </button>
+            </div>
+            <div class="p-4 border-b border-slate-100 flex-shrink-0 flex items-center gap-3 bg-slate-50">
+                <label class="text-xs font-semibold text-slate-600 flex-shrink-0 flex items-center gap-1">
+                    <i data-lucide="calendar-search" class="w-3.5 h-3.5 text-slate-400"></i> 주차 선택
+                </label>
+                <select id="archive-week-sel"
+                    class="px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-violet-400 bg-white min-w-[180px]">
+                    <option value="">주차를 선택하세요</option>
+                </select>
+            </div>
+            <div id="archive-content" class="flex-grow overflow-auto p-5">
+                <div class="text-center py-16 text-slate-400">
+                    <i data-lucide="calendar-x" class="w-12 h-12 mx-auto mb-4 opacity-20"></i>
+                    <p class="text-sm font-medium">위에서 주차를 선택하면 해당 기록이 표시됩니다</p>
+                    <p class="text-xs mt-1 text-slate-300">주간 리셋을 실행하면 과거 기록이 생성됩니다</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const initIcons = () => {
+            if (typeof lucide !== 'undefined') lucide.createIcons();
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initIcons);
+        } else {
+            initIcons();
+        }
+
+        const initLoginErrorObserver = () => {
+            const errEl = document.getElementById('login-error');
+            if (errEl) {
+                const observer = new MutationObserver(() => {
+                    if (!errEl.classList.contains('hidden') && errEl.querySelector('span')) {
+                        // already handled
+                    }
+                });
+                observer.observe(errEl, { attributes: true, childList: true });
+            }
+        };
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', initLoginErrorObserver);
+        } else {
+            initLoginErrorObserver();
+        }
+    </script>
+
+    <!-- ===================== CUSTOM CONFIRM MODAL ===================== -->
+    <div id="confirm-modal" class="hidden fixed inset-0 z-[999] flex items-center justify-center p-4">
+        <div class="absolute inset-0 bg-black/40 backdrop-blur-sm" id="confirm-modal-backdrop"></div>
+        <div class="relative bg-white rounded-2xl shadow-2xl w-full max-w-xs border border-slate-100 overflow-hidden animate-in">
+            <div id="confirm-modal-header" class="h-1.5 w-full bg-amber-400"></div>
+            <div class="p-6">
+                <div class="flex items-start gap-3 mb-4">
+                    <div id="confirm-modal-icon" class="w-10 h-10 rounded-full bg-amber-50 flex items-center justify-center shrink-0">
+                        <i data-lucide="alert-triangle" class="w-5 h-5 text-amber-500"></i>
+                    </div>
+                    <div>
+                        <h3 id="confirm-modal-title" class="text-sm font-bold text-slate-800 mb-1">확인</h3>
+                        <p id="confirm-modal-msg" class="text-xs text-slate-500 leading-relaxed whitespace-pre-line"></p>
+                    </div>
+                </div>
+                <div class="flex gap-2">
+                    <button id="confirm-modal-cancel" class="flex-1 py-2.5 rounded-xl text-sm font-bold bg-slate-100 text-slate-600 hover:bg-slate-200 transition-colors">취소</button>
+                    <button id="confirm-modal-ok" class="flex-1 py-2.5 rounded-xl text-sm font-bold text-white transition-colors bg-teal-600 hover:bg-teal-700">확인</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- NOTIFICATION PANEL -->
+    <div id="notif-panel" class="hidden fixed top-14 right-2 sm:right-4 z-[900] w-72 bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden">
+    </div>
+
+
+    <!-- Mobile Bottom Drawer: Team Selector -->
+    <div id="mobile-drawer-overlay" class="lg:hidden hidden fixed inset-0 z-[90] bg-black/40 backdrop-blur-sm" onclick="closeMobileDrawer()"></div>
+    <div id="mobile-drawer" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[91] bg-white rounded-t-2xl shadow-2xl border-t border-slate-200 flex flex-col" style="max-height: 75dvh;">
+        <div class="flex items-center justify-between px-4 py-3 border-b border-slate-100 shrink-0">
+            <div class="flex gap-1 flex-1">
+                <button id="mobile-dtab-teams" onclick="switchMobileDrawerTab('teams')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-teal-500 text-white transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="users" class="w-3.5 h-3.5"></i> 활동단
+                </button>
+                <button id="mobile-dtab-admin" onclick="switchMobileDrawerTab('admin')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-500 transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="shield" class="w-3.5 h-3.5"></i> 관리자
+                </button>
+                <button id="mobile-dtab-logs" onclick="switchMobileDrawerTab('logs')" class="flex-1 py-2 rounded-lg text-xs font-bold bg-slate-100 text-slate-500 transition-colors flex items-center justify-center gap-1.5">
+                    <i data-lucide="activity" class="w-3.5 h-3.5"></i> 로그
+                </button>
+            </div>
+            <button onclick="closeMobileDrawer()" class="ml-2 p-1.5 rounded-lg text-slate-400 hover:bg-slate-100 shrink-0"><i data-lucide="x" class="w-4 h-4"></i></button>
+        </div>
+        <div class="overflow-y-auto flex-grow p-3">
+            <div id="mobile-panel-teams">
+                <p class="text-[10px] text-slate-400 mb-2 font-medium">활동단 선택 후 빈 칸 클릭으로 예약</p>
+                <div id="mobile-team-selectors" class="flex flex-col gap-1.5"></div>
+            </div>
+            <div id="mobile-panel-admin" class="hidden">
+                <div id="mobile-admin-section" class="hidden flex flex-col gap-2">
+                    <a href="/demo/admin.html" class="w-full flex items-center gap-2 justify-center py-2.5 px-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-700 text-xs font-bold rounded-xl transition-all">
+                        <i data-lucide="shield" class="w-4 h-4"></i> 관리자 페이지 열기 →
+                    </a>
+                    <button id="mobile-btn-add-fixed" class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-700 text-xs font-semibold rounded-xl transition-all">
+                        <i data-lucide="pin" class="w-3.5 h-3.5"></i> 고정 일정 추가
+                    </button>
+                    <button id="mobile-btn-reset" class="w-full flex items-center gap-2 justify-center py-2 px-3 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-semibold rounded-xl transition-all">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 주간 리셋
+                    </button>
+                </div>
+                <div id="mobile-admin-locked" class="text-center py-10 text-slate-400">
+                    <i data-lucide="lock" class="w-10 h-10 mx-auto mb-3 opacity-20"></i>
+                    <p class="text-xs font-medium">관리자 로그인 필요</p>
+                </div>
+            </div>
+            <div id="mobile-panel-logs" class="hidden">
+                <div class="flex items-center gap-1.5 mb-3 bg-slate-100 p-1 rounded-lg text-[10px]">
+                    <button onclick="setLogFilter('all')" class="flex-1 py-1 rounded font-bold text-center transition-all bg-white text-teal-700 shadow-xs">전체</button>
+                    <button onclick="setLogFilter('my-res')" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600">내 신청</button>
+                    <button onclick="setLogFilter('my-cancel')" class="flex-1 py-1 rounded font-bold text-center transition-all text-slate-600">강제취소</button>
+                </div>
+                <div id="mobile-logs-list" class="flex flex-col gap-1.5"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Mobile sticky bottom bar -->
+    <div id="mobile-bottom-bar" class="lg:hidden hidden fixed bottom-0 left-0 right-0 z-[80] bg-white/95 backdrop-blur-sm border-t border-slate-200 px-2 py-1.5 flex items-center gap-1 shadow-lg">
+        <button id="mobile-team-open-btn" onclick="openMobileDrawer('teams')" class="flex-1 min-w-0 flex items-center gap-2 py-2.5 px-3 bg-teal-50 border border-teal-200 text-teal-700 text-sm font-bold rounded-xl transition-all">
+            <i data-lucide="users" class="w-4 h-4 shrink-0"></i>
+            <span id="mobile-bottom-team-label" class="truncate">활동단 선택</span>
+        </button>
+        <button id="mobile-btn-archive" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-violet-600 transition-colors hover:bg-violet-50" title="과거 기록">
+            <i data-lucide="history" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">기록</span>
+        </button>
+        <button id="mobile-btn-export" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-emerald-600 transition-colors hover:bg-emerald-50" title="엑셀 저장">
+            <i data-lucide="download" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">엑셀</span>
+        </button>
+        <button onclick="openMobileDrawer('admin')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="관리자">
+            <i data-lucide="shield" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">관리</span>
+        </button>
+        <button onclick="openMobileDrawer('logs')" class="shrink-0 flex flex-col items-center justify-center gap-0.5 py-1.5 px-2 rounded-lg text-slate-600 transition-colors hover:bg-slate-100" title="로그">
+            <i data-lucide="activity" class="w-4 h-4"></i>
+            <span class="text-[9px] font-semibold leading-none">로그</span>
+        </button>
+    </div>
+
+</body>
+
+</html>

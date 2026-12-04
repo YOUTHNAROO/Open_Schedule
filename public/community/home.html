@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://cxgozixnyphebskuhyjk.supabase.co" />
 <title>유스나루 커뮤니티 · 홈</title>
-<link rel="stylesheet" href="assets/everytime.css?v=9" />
+<link rel="stylesheet" href="assets/everytime.css?v=10" />
 <script src="../env.js"></script>
 </head>
 <body>
@@ -42,11 +46,14 @@
 </div>
 
 <script type="module">
-  import { requireLoginOrRedirect, subscribeFeed, loadBoards, canAccessBoard, getPostImages, fetchFeedPage, subscribeNotifications, syncMyNotifications, toggleLike } from './community-data.js?v=9';
-  import { postCardHTML, emptyHTML, imageGridHTML, esc, toast, mountOnlineBadge } from './community-ui.js?v=9';
+  import { requireLoginOrRedirect, subscribeFeed, loadBoards, canAccessBoard, getPostImages, fetchFeedPage, subscribeNotifications, syncMyNotifications, toggleLike } from './community-data.js?v=10';
+  import { postCardHTML, emptyHTML, mountImageGrid, mountLightbox, esc, toast, mountOnlineBadge } from './community-ui.js?v=10';
 
+  // 인증 확인과 게시판 목록 로드는 서로를 기다릴 필요가 없다 → 병렬로 시작해 왕복 1회를 줄인다.
+  const boardsPromise = loadBoards().catch(() => []);
   const me = await requireLoginOrRedirect();
   mountOnlineBadge();
+  mountLightbox();   // 사진 탭 → 전체보기
 
   // 관리자에게만 관리 콘솔 진입 버튼 노출
   if (me?.isAdmin) {
@@ -86,7 +93,7 @@
   }, true);
 
   // 접근 가능한(열린) 게시판만 탭으로 렌더
-  const all = await loadBoards();
+  const all = await boardsPromise;
   const visible = all.filter(b => canAccessBoard(b, me)).sort((a, b) => (a.order ?? 999) - (b.order ?? 999));
   tabsNav.innerHTML = visible.map(b =>
     `<button class="tab" data-board="${esc(b.id)}">${esc(b.name)}${b.id === 'secret' ? '<span class="hot"> ·</span>' : ''}</button>`).join('')
@@ -120,16 +127,33 @@
     el.addEventListener('click', e => { if (moved) { e.preventDefault(); e.stopPropagation(); moved = false; } }, true);
   })(tabsNav);
 
-  // 피드 이미지(base64 하위컬렉션)를 페이스북식 그리드로 하이드레이션
-  const imgCache = new Map();
-  async function hydrateImages() {
-    for (const slot of document.querySelectorAll('.post-imgs:not([data-done])')) {
-      slot.dataset.done = '1';
+  // 피드 이미지(base64 하위컬렉션)를 페이스북식 그리드로 하이드레이션.
+  //
+  // 이전 구현의 문제 두 가지를 고쳤다:
+  //  1) for 루프 안에서 await 해 글마다 순차 로드 → 30개 글이면 왕복 30번(느림). 이제 병렬.
+  //  2) 로드 전에 data-done 을 찍어, 실패하면 영구히 빈 회색/흰 박스로 남았다(= "하얗게 뜨는" 현상).
+  //     이제 성공했을 때만 done 을 찍고, 실패한 슬롯은 다음 렌더에서 다시 시도한다.
+  function hydrateImages() {
+    const slots = [...document.querySelectorAll('.post-imgs:not([data-done])')];
+    slots.forEach(slot => {
+      if (slot.dataset.loading) return;   // 같은 슬롯 중복 요청 방지
+      slot.dataset.loading = '1';
       const id = slot.dataset.imgsId;
-      let urls = imgCache.get(id);
-      if (!urls) { urls = await getPostImages(id); imgCache.set(id, urls); }
-      if (urls && urls.length) slot.innerHTML = imageGridHTML(urls);
-    }
+      getPostImages(id)
+        .then(urls => {
+          delete slot.dataset.loading;
+          if (!slot.isConnected) return;  // 재렌더로 교체된 슬롯이면 버림
+          if (urls && urls.length) {
+            slot.dataset.done = '1';
+            mountImageGrid(slot, urls);
+          } else {
+            // 이미지가 실제로 0장(삭제됨 등) → placeholder 자리만 없앤다.
+            slot.dataset.done = '1';
+            slot.remove();
+          }
+        })
+        .catch(() => { delete slot.dataset.loading; }); // done 미표기 → 다음 렌더에서 재시도
+    });
   }
 
   function activateTab() { tabs.forEach(t => t.classList.toggle('active', t.dataset.board === board)); }

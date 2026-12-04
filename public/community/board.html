@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://cxgozixnyphebskuhyjk.supabase.co" />
 <title>게시판 · 유스나루</title>
-<link rel="stylesheet" href="assets/everytime.css?v=9" />
+<link rel="stylesheet" href="assets/everytime.css?v=10" />
 <script src="../env.js"></script>
 <style>
   .bd-ico{background:var(--secondary);color:var(--muted)}
@@ -94,8 +98,8 @@
 <div class="toast" id="toast"></div>
 
 <script type="module">
-  import { requireLoginOrRedirect, loadBoards, ensureBoardsSeeded, createBoard, updateBoard, deleteBoard, getBoardPostCount, getTeams, canAccessBoard } from './community-data.js?v=9';
-  import { esc, toast, mountOnlineBadge } from './community-ui.js?v=9';
+  import { requireLoginOrRedirect, loadBoards, ensureBoardsSeeded, createBoard, updateBoard, deleteBoard, getBoardPostCount, getTeams, canAccessBoard } from './community-data.js?v=10';
+  import { esc, toast, mountOnlineBadge } from './community-ui.js?v=10';
 
   const me = await requireLoginOrRedirect();
   mountOnlineBadge();

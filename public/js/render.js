@@ -1,12 +1,13 @@
 import S from './state.js';
-import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE } from './constants.js';
-import { esc, getTeam, isAdmin, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
+import { HOURS, FLOORS, ALL_ROOMS, DAYS, CO_TEAM_STYLE, EMPTY_SLOT_TEXT } from './constants.js';
+import { esc, getTeam, isAdmin, isSameBookingGroup, normalizeColor, getTextColorForBg, getWeekId, getWeekDateRange } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, formatTime, renderTagged, setupPersonTagInput, setupTagInput, expandHourRange } from './ui.js';
 import { updateReservationDetails, cancelReservation, addComment, openBookingModal, showRangeReserveModal, makeReservation, approveRequest, rejectRequest, cancelRequest } from './reservations.js';
 import { addActivityLog } from './logging.js';
-import { syncGoogleSheets } from './sheets.js';
+import { syncGoogleSheets, callGasApi } from './sheets.js';
+import { dispatchKioskWebhook } from './webhooks.js';
 import { supabase } from './supabase.js';
-import { getRoomBlock } from './data.js';
+import { getRoomBlock, getWebmakerBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 
 // ==================== 교실 필터 (전체 / 즐겨찾기) ====================
@@ -68,7 +69,8 @@ function renderDayTabs() {
         const isToday = dayDate.getTime() === today.getTime();
         const isActive = day.id === S.activeDay;
         const btn = document.createElement('button');
-        btn.className = `flex-1 min-w-[44px] py-2 px-1 rounded-xl text-xs font-bold transition-all duration-200 flex flex-col items-center gap-0.5 ${isActive ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`;
+        // 모바일에서는 7칸 + 달력 버튼이 한 줄에 들어가도록 최소폭을 두지 않는다(44px 고정 시 달력 버튼이 화면 밖으로 밀림).
+        btn.className = `flex-1 min-w-0 sm:min-w-[44px] py-2 px-1 rounded-xl text-xs font-bold transition-all duration-200 flex flex-col items-center gap-0.5 ${isActive ? 'bg-white text-teal-700 shadow-sm' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-700'}`;
         btn.innerHTML = `<span class="text-[9px] font-semibold ${isToday ? (isActive ? 'text-teal-500' : 'text-teal-400') : 'opacity-40 font-normal'}">${dateStr}</span><span>${day.label}</span>`;
         btn.addEventListener('click', () => switchDay(day.id));
         c.appendChild(btn);
@@ -226,6 +228,7 @@ function renderReservationDetails() {
 
     // 신청자 정보 (관리자만)
     const applicantUser = admin && res.userId ? S.USERS_CACHE.find(u => u.id === res.userId) : null;
+    const applicantName = res.applicantName || res.userName || res.userId || '';
     const applicantBlock = admin && applicantUser ? `
         <div class="mt-3 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2.5">
             <p class="text-[10px] font-bold text-slate-500 mb-2 uppercase tracking-wide">신청자</p>
@@ -238,7 +241,6 @@ function renderReservationDetails() {
                 </div>
             </div>
         </div>` : '';
-
     // 연합활동: 주최 + 참여 동아리 칩 목록
     const coTeamIds = res.coTeamIds || [];
     const coTeamBlock = coTeamIds.length ? `
@@ -275,7 +277,8 @@ function renderReservationDetails() {
                     <p class="text-[11px] font-bold text-teal-600 mb-1">${DAYS.find(d => d.id === S.activeDay)?.fullLabel || S.activeDay} · ${esc(hour)} · ${esc(room)}</p>
                     <h2 class="text-lg font-black text-slate-900 leading-tight">${esc(res.teamName || '예약')}</h2>
                     ${res.department ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-teal-50 border border-teal-200 px-2 py-0.5"><span class="text-[10px] font-bold text-teal-700">하위부서</span><span class="text-[11px] font-semibold text-teal-800">${esc(res.department)}</span></div>` : ''}
-                    <p class="text-xs text-slate-400 mt-1">${res.isFixed ? '고정 일정' : '일반 예약'}${res.userName ? ` · 담당: ${esc(res.userName)}` : ''}</p>
+                    ${(res.locked || (res.source && res.source !== 'internal')) ? `<div class="mt-1.5 inline-flex items-center gap-1 rounded-md bg-indigo-50 border border-indigo-200 px-2 py-0.5"><span class="text-[10px] font-bold text-indigo-700">외부 예약</span><span class="text-[11px] font-semibold text-indigo-800">${esc(res.externalPlatform || '다른 플랫폼')}</span></div>` : ''}
+                    <p class="text-xs text-slate-400 mt-1">${res.isDeptBlock ? '부서 관리 실' : (res.isFixed ? '고정 일정(공통)' : '일반 예약')}${res.applicantName ? ` · 등록: ${esc(res.applicantName)}` : ''}${(res.leaderName || res.userName) ? ` · 담당 선생님: ${esc(res.leaderName || res.userName)}` : ''}</p>
                     ${coTeamBlock}
                     ${applicantBlock}
                 </div>
@@ -284,10 +287,10 @@ function renderReservationDetails() {
                 </button>
             </div>
             ${sheetColor ? `<div class="mt-4 flex items-center gap-2 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
-                <span class="w-5 h-5 rounded border border-slate-300" style="background:${sheetColor}"></span>
+                <span class="w-5 h-5 rounded border border-slate-300 shrink-0" style="background:${sheetColor}"></span>
                 <div>
-                    <div class="text-[11px] font-bold text-slate-700">시트 색상</div>
-                    <div class="text-[10px] text-slate-400">${sheetColor}${res.sheetOwner ? ` · ${esc(res.sheetOwner)}` : ''}</div>
+                    <div class="text-[11px] font-bold text-slate-700">${res.sheetOwner ? `관리 부서 · ${esc(res.sheetOwner)}` : '시트 지정 바탕색'}</div>
+                    <div class="text-[10px] text-slate-400">${sheetColor}${res.department ? ` · ${esc(res.department)}` : ''}</div>
                 </div>
             </div>` : ''}
         </div>
@@ -322,9 +325,15 @@ function renderReservationDetails() {
                 </div>
             </div>` : ''}
             <div>
+                <label class="block text-xs font-bold text-slate-600 mb-1.5">예약 사유</label>
+                <div class="relative">
+                    <textarea id="detail-note" ${noteEditable ? '' : 'disabled'} rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 사유 / 목적">${esc(res.note || '')}</textarea>
+                </div>
+            </div>
+            <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1.5">메모</label>
                 <div class="relative">
-                    <textarea id="detail-note" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 관련 메모 (@로 태그)">${esc(res.note || '')}</textarea>
+                    <textarea id="detail-memo" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="추가 메모 (@로 태그)">${esc(res.memo || '')}</textarea>
                 </div>
             </div>
             ${res.isFixed ? `<div class="rounded-lg bg-blue-50 border border-blue-100 text-blue-700 text-xs px-3 py-2">고정 일정은 관리자 고정 일정 메뉴에서 수정할 수 있습니다.</div>` : ''}
@@ -468,7 +477,7 @@ function renderTable() {
         return;
     }
 
-    // 연속 동일 팀 예약 셀 병합 사전 계산
+    // 연속 동일 팀 예약 셀 병합 사전 계산 (담당자·신청자가 다르면 같은 팀이어도 분리)
     const cellSpan = {}; // key -> { rowspan: N } 또는 { skip: true }
     rooms.forEach(room => {
         let i = 0;
@@ -481,7 +490,7 @@ function renderTable() {
                 while (i + count < HOURS.length) {
                     const nk = `${HOURS[i + count]}-${room}`.replace(/\//g, '_');
                     const nr = S.reservations[nk];
-                    if (nr && nr.teamId === res.teamId && nr.teamName === res.teamName && nr.isFixed === res.isFixed) count++;
+                    if (isSameBookingGroup(nr, res)) count++;
                     else break;
                 }
                 if (count > 1) {
@@ -497,9 +506,9 @@ function renderTable() {
 
     HOURS.forEach(hour => {
         const tr = document.createElement('tr');
-        tr.className = 'hover:bg-slate-50/30 transition-colors border-b border-slate-100';
+        tr.className = 'hover:bg-slate-50/30 transition-colors border-b border-slate-100 h-[62px]';
         const timeTd = document.createElement('td');
-        timeTd.className = 'py-3 px-2 text-center font-bold text-xs text-slate-500 bg-slate-50/80 border-r border-slate-200 w-16 sticky left-0 z-10';
+        timeTd.className = 'py-2 px-2 text-center font-bold text-xs text-slate-500 bg-slate-50/80 border-r border-slate-200 w-16 sticky left-0 z-10 h-[62px]';
         timeTd.textContent = hour;
         tr.appendChild(timeTd);
         rooms.forEach(room => {
@@ -509,49 +518,54 @@ function renderTable() {
             const span = cellSpan[key];
             if (span?.skip) return; // 병합된 셀은 건너뜀
 
+            const mergeCount = span?.rowspan || 1;
             const td = document.createElement('td');
-            td.className = `p-1 ${isLast ? 'border-r-2 border-slate-300' : 'border-r border-slate-100'} relative min-w-[110px]`;
-            if (span?.rowspan > 1) {
-                td.rowSpan = span.rowspan;
-                td.style.verticalAlign = 'top';
+            td.className = `p-1 ${isLast ? 'border-r-2 border-slate-300' : 'border-r border-slate-100'} relative min-w-[110px] max-w-[150px] align-top`;
+            td.style.height = `${mergeCount * 62}px`;
+            if (mergeCount > 1) {
+                td.rowSpan = mergeCount;
             }
             const res = S.reservations[key];
             const isPending = res?.status === 'pending';
             if (res) {
                 const team = getTeam(res.teamId);
+                const applicantName = res.applicantName || res.userName || '';
+                const leaderName = res.leaderName || res.userName || '';
                 let displayName = res.lessonName || res.teamName;
                 if (!res.lessonName) {
                     if (team && team.shortName) displayName = team.shortName;
                 }
-                const mergeCount = span?.rowspan || 1;
-                const minH = `min-height:${mergeCount > 1 ? mergeCount * 54 - 4 : 46}px;`;
+                const cardH = `height:100%;min-height:52px;max-height:${mergeCount * 62 - 8}px;overflow:hidden;`;
+                const titleClamp = mergeCount > 1 ? 'line-clamp-4' : 'line-clamp-2';
                 const coCount = res.coTeamIds?.length ? res.coTeamIds.length + 1 : 0;
-                const titleAttr = `${res.teamName}${res.isFixed ? ' [고정]' : ''}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}${coCount ? ` [연합활동 ${coCount}개 동아리]` : ''}\n분류: ${team ? (team.fullType || '활동단') : '기타(정규 시간표)'}\n예약자: ${res.userName || ''}${res.note ? `\n메모: ${res.note}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
+                const titleAttr = `${res.teamName}${res.isDeptBlock ? ' [부서 관리 실]' : (res.isFixed ? ' [고정]' : '')}${res.strikethrough ? ' [예약중]' : ''}${isPending ? ' [승인대기]' : ''}${coCount ? ` [연합활동 ${coCount}개 동아리]` : ''}\n분류: ${team ? (team.fullType || '활동단') : (res.sheetOwner || '기타(정규 시간표)')}\n신청자: ${applicantName}${leaderName ? `\n담당 선생님: ${leaderName}` : ''}${res.note ? `\n예약사유: ${res.note}` : ''}${res.memo ? `\n메모: ${res.memo}` : ''}${res.sheetOwner ? `\n관리부서: ${res.sheetOwner}` : ''}${res.sheetColor ? `\n시트색: ${res.sheetColor}` : ''}`;
                 if (isPending) {
-                    td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 border-dashed shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-orange-300" style="background:#fff7ed;${minH}" title="${esc(titleAttr)}">
-                        <span class="text-[9px] font-bold text-orange-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="hourglass" class="w-2.5 h-2.5"></i> 승인 대기</span>
-                        <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 text-orange-700">${esc(displayName)}</span>
-                        <span class="text-[9px] text-orange-400 mt-0.5 break-words w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
+                    const pendingTag = res.source === 'webmaker' ? '🌐 홈페이지 대기' : '승인 대기';
+                    td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full h-full flex flex-col justify-center items-center px-1 py-1 rounded-lg border-2 border-dashed shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-orange-300" style="background:#fff7ed;${cardH}" title="${esc(titleAttr)}">
+                        <span class="text-[9px] font-bold text-orange-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="hourglass" class="w-2.5 h-2.5"></i> ${pendingTag}</span>
+                        <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 text-orange-700 ${titleClamp}">${esc(displayName)}</span>
+                        <span class="text-[9px] text-orange-400 mt-0.5 truncate w-full text-center px-0.5 leading-tight">${res.source === 'webmaker' ? esc(applicantName) : `담당: ${esc(leaderName || applicantName)}`}</span>
                     </button>`;
                 } else if (res.strikethrough) {
-                    td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-amber-300" style="background:#fffbeb;${minH}" title="${esc(titleAttr)}">
+                    td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full h-full flex flex-col justify-center items-center px-1 py-1 rounded-lg border-2 shadow-sm relative group transition-all hover:shadow-md hover:-translate-y-0.5 border-amber-300" style="background:#fffbeb;${cardH}" title="${esc(titleAttr)}">
                         <span class="text-[9px] font-bold text-amber-500 flex items-center gap-0.5 leading-none mb-0.5"><i data-lucide="clock" class="w-2.5 h-2.5"></i> 예약중</span>
-                        <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 line-through text-slate-400">${esc(displayName)}</span>
-                        <span class="text-[9px] text-slate-300 mt-0.5 break-words w-full text-center px-0.5 leading-tight line-through">${esc(res.userName || '')}</span>
+                        <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 line-through text-slate-400 ${titleClamp}">${esc(displayName)}</span>
+                        <span class="text-[9px] text-slate-300 mt-0.5 truncate w-full text-center px-0.5 leading-tight line-through">${esc(leaderName || '')}</span>
                         <span class="absolute bottom-0.5 right-1 opacity-0 group-hover:opacity-60 transition-opacity"><i data-lucide="settings-2" class="w-3 h-3 text-amber-400"></i></span>
                     </button>`;
                 } else {
                 const cardVisual = getReservationCardStyle(res, team);
-                td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full flex flex-col justify-center items-center px-0.5 py-1 rounded-lg border-2 shadow-sm relative group text-left transition-all hover:shadow-md hover:-translate-y-0.5 ${cardVisual.className} ${res.isFixed ? 'ring-1 ring-current/20 shadow-md' : ''}" style="${cardVisual.style}${minH}" title="${esc(titleAttr)}">
+                td.innerHTML = `<button type="button" onclick="openReservationDetails('${hour}','${room}')" class="w-full h-full flex flex-col justify-center items-center px-1 py-1 rounded-lg border-2 shadow-sm relative group text-left transition-all hover:shadow-md hover:-translate-y-0.5 ${cardVisual.className} ${res.isFixed ? 'ring-1 ring-current/20 shadow-md' : ''}" style="${cardVisual.style}${cardH}" title="${esc(titleAttr)}">
                     <span class="absolute top-0.5 right-0.5 text-[9px] flex items-center gap-0.5 leading-none">
+                        ${(res.locked || (res.source && res.source !== 'internal')) ? '🌐' : ''}
                         ${res.isFixed ? '🔒' : ''}
                         ${res.note ? '<i data-lucide="message-square" class="w-2.5 h-2.5 opacity-60"></i>' : ''}
                     </span>
                     ${coCount ? `<span class="text-[9px] font-bold flex items-center gap-0.5 leading-none mb-0.5 opacity-80">🤝 연합 ${coCount}</span>` : ''}
-                    <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5">${esc(displayName)}</span>
-                    ${res.department ? `<span class="text-[8px] font-bold mt-0.5 bg-black/10 rounded px-1 py-px">${esc(res.department)}</span>` : ''}
-                    <span class="text-[9px] opacity-60 mt-0.5 break-words w-full text-center px-0.5 leading-tight">${esc(res.userName || '')}</span>
-                    ${mergeCount > 1 ? `<span class="text-[8px] opacity-40 mt-0.5">${hour} ~ ${HOURS[HOURS.indexOf(hour) + mergeCount] || ''}</span>` : ''}
+                    <span class="text-[10px] font-bold text-center w-full break-words leading-tight px-0.5 ${titleClamp}">${esc(displayName)}</span>
+                    ${(res.department && mergeCount > 1) ? `<span class="text-[8px] font-bold mt-0.5 bg-black/10 rounded px-1 py-px max-w-full truncate">${esc(res.department)}</span>` : ''}
+                    ${leaderName ? `<span class="text-[9px] opacity-75 mt-0.5 truncate w-full text-center px-0.5 leading-tight">${esc(leaderName)}</span>` : ''}
+                    ${mergeCount > 1 ? `<span class="text-[8px] opacity-40 mt-0.5">${hour} ~ ${HOURS[HOURS.indexOf(hour) + mergeCount] || '22:00'}</span>` : ''}
                     <span class="absolute bottom-0.5 right-1 opacity-0 group-hover:opacity-80 transition-opacity"><i data-lucide="settings-2" class="w-3 h-3"></i></span>
                 </button>`;
                 }
@@ -564,8 +578,15 @@ function renderTable() {
                         <span class="text-[9px] font-semibold text-orange-700 break-words w-full text-center px-0.5 leading-tight">${esc(qNames)}</span>
                     </button>`;
                 } else {
+                const wmBlock = getWebmakerBlock(hour, room);
                 const block = getRoomBlock(hour, room);
-                if (block) {
+                if (wmBlock) {
+                    const adminCanBook = S.currentUser && isAdmin() && S.selectedTeamId;
+                    td.innerHTML = `<div onclick="${adminCanBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex flex-col items-center justify-center rounded-lg border-2 border-rose-200 bg-rose-50/80 ${adminCanBook ? 'cursor-pointer hover:opacity-80' : 'cursor-not-allowed opacity-80'} transition-all px-1" title="${esc(`${wmBlock.label}${wmBlock.content ? '\n' + wmBlock.content : ''}`)}">
+                        <span class="text-[9px] font-bold text-rose-600 flex items-center gap-0.5"><i data-lucide="ban" class="w-2.5 h-2.5"></i> ${wmBlock.type === 'holiday' ? '휴일' : '휴일시간'}</span>
+                        <span class="text-[8px] text-rose-500 truncate w-full text-center">${esc(wmBlock.content || '홈페이지 차단')}</span>
+                    </div>`;
+                } else if (block) {
                     const isCustomBlock = block.allowedTeamId === '__custom__';
                     const blockTeam = isCustomBlock ? null : getTeam(block.allowedTeamId);
                     const userCanBook = S.currentUser && (isAdmin() || (
@@ -584,7 +605,7 @@ function renderTable() {
                 } else {
                     const canBook = S.currentUser && S.selectedTeamId;
                     td.innerHTML = `<div onclick="${canBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex items-center justify-center rounded-lg border border-dashed ${canBook ? 'border-slate-200 hover:border-teal-400 hover:bg-teal-50 cursor-pointer' : 'border-slate-100'} transition-all group">
-                        ${canBook ? `<span class="text-[9px] text-slate-300 group-hover:text-teal-500 flex items-center gap-0.5 font-semibold"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
+                        ${canBook ? `<span class="text-[9px] group-hover:text-teal-500 flex items-center gap-0.5 font-semibold" style="color:${EMPTY_SLOT_TEXT}"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
                     </div>`;
                 }
                 }
@@ -621,7 +642,7 @@ function renderSideLogs() {
         c.innerHTML = `<div class="text-center py-6 text-slate-400"><i data-lucide="activity" class="w-6 h-6 mx-auto mb-2 opacity-30"></i><p class="text-xs">기록이 없습니다</p></div>`;
         lucide.createIcons(); return;
     }
-    const colors = { '예약_생성': 'bg-emerald-50 text-emerald-700', '예약_수정': 'bg-teal-50 text-teal-700', '예약_취소': 'bg-slate-50 text-slate-600', '예약_강제취소': 'bg-red-50 text-red-600', '고정일정_추가': 'bg-blue-50 text-blue-700', '고정일정_삭제': 'bg-orange-50 text-orange-700', '주간리셋': 'bg-purple-50 text-purple-700' };
+    const colors = { '예약_생성': 'bg-emerald-50 text-emerald-700', '예약_수정': 'bg-teal-50 text-teal-700', '예약_취소': 'bg-slate-50 text-slate-600', '예약_강제취소': 'bg-red-50 text-red-600', '고정일정_추가': 'bg-blue-50 text-blue-700', '고정일정_삭제': 'bg-orange-50 text-orange-700', '주간리셋': 'bg-purple-50 text-purple-700', '홈페이지_예약연동': 'bg-indigo-50 text-indigo-700', '홈페이지_예약승인': 'bg-teal-50 text-teal-700', '홈페이지_예약취소': 'bg-rose-50 text-rose-700', '키오스크_예약생성': 'bg-cyan-50 text-cyan-700', '키오스크_예약수정': 'bg-sky-50 text-sky-700', '키오스크_예약취소': 'bg-rose-50 text-rose-700', '키오스크_입실체크인': 'bg-emerald-50 text-emerald-700' };
     c.innerHTML = logs.slice(0, 20).map(log => {
         const col = colors[log.action] || 'bg-slate-50 text-slate-600';
         let time = '-';
@@ -777,10 +798,16 @@ window.closeReservationDetails = () => closeReservationDetails();
 async function approvePendingFromDetail(hour, room, key) {
     if (!isAdmin()) return;
     try {
+        const res = S.reservations[key];
         await supabase.from('reservations').update({ status: 'approved' })
             .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay).eq('key', key);
         await addActivityLog('예약_승인', `${S.activeDay} ${hour} ${room}`, null, null);
         await addComment(key, `[예약 승인] ${S.currentUser.displayName || S.currentUser.username}이(가) 승인했습니다.`, { isLog: true });
+        if (res?.source === 'webmaker' && res?.webmakerId) {
+            callGasApi({ action: 'webmakerReservationStatus', wmId: res.webmakerId, status: '신청완료' })
+                .catch(err => console.warn('홈페이지 승인 반영 실패:', err));
+        }
+        dispatchKioskWebhook('reservation.approved', { room, startHour: hour, teamName: res?.teamName || '', source: res?.source || 'internal' });
         showToast('예약을 승인했습니다.', 'success');
         closeReservationDetails();
     } catch (e) { showToast('승인 실패: ' + e.message, 'error'); }
@@ -790,6 +817,7 @@ window.approvePendingFromDetail = approvePendingFromDetail;
 async function rejectPendingFromDetail(hour, room, key) {
     if (!isAdmin()) return;
     try {
+        const curRes = S.reservations[key];
         const { data: rows } = await supabase.from('reservations').select('*')
             .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay).eq('key', key);
         const resData = rows && rows[0] ? rows[0] : {};
@@ -797,6 +825,11 @@ async function rejectPendingFromDetail(hour, room, key) {
         await supabase.from('reservations').delete()
             .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay).eq('key', key);
         await addActivityLog('예약_거절', `${S.activeDay} ${hour} ${room}`, null, resData);
+        if (curRes?.source === 'webmaker' && curRes?.webmakerId) {
+            callGasApi({ action: 'webmakerReservationStatus', wmId: curRes.webmakerId, status: '신청취소' })
+                .catch(err => console.warn('홈페이지 취소 반영 실패:', err));
+        }
+        dispatchKioskWebhook('reservation.cancelled', { room, hours: [hour], reason: '승인 거절', teamName: curRes?.teamName || '' });
         showToast('예약 신청을 거절했습니다.', 'info');
         closeReservationDetails();
     } catch (e) { showToast('거절 실패: ' + e.message, 'error'); }

@@ -68,12 +68,25 @@ create table if not exists public.app_settings (
   updated_by text
 );
 
--- 8) 확정 예약에 하위부서 표시 컬럼 추가
+-- 8) 확정 예약에 하위부서/담당자/신청자/병합키 컬럼 추가
 alter table public.reservations
-  add column if not exists department text;
+  add column if not exists department text,
+  add column if not exists dept_mode text,
+  add column if not exists applicant_name text,
+  add column if not exists leader_name text,
+  add column if not exists team_key text;
+
+alter table public.reservation_requests
+  add column if not exists dept_mode text,
+  add column if not exists applicant_name text,
+  add column if not exists leader_name text,
+  add column if not exists team_key text;
 
 -- 9) 새 테이블은 기존 테이블과 동일하게 RLS 비활성(anon 키로 전면 접근).
 --    RLS가 켜져 있으면 .insert().select().single()이 INSERT는 성공해도 SELECT 응답을
 --    읽지 못해 '권한이 없습니다' 오류를 던지는 문제가 생긴다. 멱등(이미 꺼져 있으면 no-op).
 alter table public.reservation_requests disable row level security;
 alter table public.app_settings disable row level security;
+
+-- 운영 체크:
+-- app_settings 토글 저장이 권한 오류(42501)로 막히면 위 한 줄이 실제 배포 DB에 적용되지 않은 상태다.

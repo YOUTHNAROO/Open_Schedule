@@ -1,17 +1,23 @@
-import { supabase, dbGetMany } from './supabase.js';
+import { supabase, dbGet, dbGetMany } from './supabase.js';
 import S from './state.js';
 import { DEFAULT_TEAMS } from './constants.js';
+import { getWeekDateRange } from './utils.js';
 import { buildMergedReservations } from './ui.js';
 import { setupPresence, subscribePresence } from './presence.js';
 import { subscribeNotifications } from './notifications.js';
 
 // ── 변환 함수 ─────────────────────────────────────────────────
 function rowToReservation(row) {
+    const isWebmaker = row.user_id === 'webmaker_home' || String(row.updated_by || '').startsWith('webmaker:');
+    const webmakerId = isWebmaker ? String(row.updated_by || '').replace(/^webmaker:/, '') : '';
     return {
         teamId: row.team_id,
         teamName: row.team_name,
+        teamKey: row.team_key || row.team_id || '',
         userId: row.user_id,
         userName: row.user_name,
+        leaderName: row.leader_name || row.user_name || '',
+        applicantName: row.applicant_name || row.user_name || '',
         room: row.room,
         hour: row.hour,
         status: row.status || 'approved',
@@ -26,6 +32,12 @@ function rowToReservation(row) {
         sheetOwner: row.sheet_owner || '',
         updatedBy: row.updated_by || '',
         department: row.department || '',
+        deptMode: row.dept_mode || 'team',
+        reserveDept: !!row.reserve_dept,
+        source: row.source || (isWebmaker ? 'webmaker' : 'internal'),
+        externalPlatform: row.external_platform || (isWebmaker ? '홈페이지(다힘)' : ''),
+        webmakerId,
+        locked: !!row.locked,
         createdAt: row.created_at,
         updatedAt: row.updated_at,
     };
@@ -39,9 +51,13 @@ function rowToRequest(row) {
         key: row.key,
         teamId: row.team_id,
         teamName: row.team_name,
+        teamKey: row.team_key || row.team_id || '',
         userId: row.user_id,
         userName: row.user_name,
+        leaderName: row.leader_name || row.user_name || '',
+        applicantName: row.applicant_name || row.user_name || '',
         department: row.department || '',
+        deptMode: row.dept_mode || 'team',
         coTeamIds: row.co_team_ids || [],
         lessonName: row.lesson_name || '',
         note: row.note || '',
@@ -54,17 +70,27 @@ function rowToRequest(row) {
 }
 
 function rowToFixedSchedule(row) {
+    const d = row.data || {};
     return {
         id: row.id,
         teamId: row.team_id,
         teamName: row.team_name,
+        teamKey: d.teamKey || (row.team_id === 'external' ? `sheet:${row.team_name}` : row.team_id),
         day: row.day,
         room: row.room,
         startHour: row.start_hour,
         endHour: row.end_hour,
         hour: row.hour || '',
-        note: (row.data && row.data.note) || '',
-        createdBy: (row.data && row.data.createdBy) || '',
+        note: d.note || '',
+        createdBy: d.createdBy || '',
+        leaderName: d.leaderName || '',
+        userName: d.userName || d.leaderName || '',
+        sheetColor: d.sheetColor || '',
+        sheetOwner: d.sheetOwner || '',
+        department: d.department || '',
+        strikethrough: !!d.strikethrough,
+        source: d.source || 'internal',
+        isDeptBlock: !!d.isDeptBlock,
     };
 }
 
@@ -117,7 +143,8 @@ async function initData() {
     subscribeToRequests();
     subscribeToActivityLogs();
     subscribeRoomBlocks();
-    setupPresence();
+    subscribeWebmakerBlocks();
+    await setupPresence();
     subscribePresence();
     subscribeNotifications();
 }
@@ -130,18 +157,66 @@ function clearAllSubscriptions() {
     if (S.unsubPresence) { S.unsubPresence(); S.unsubPresence = null; }
     if (S.unsubNotifications) { S.unsubNotifications(); S.unsubNotifications = null; }
     if (S.unsubRoomBlocks) { S.unsubRoomBlocks(); S.unsubRoomBlocks = null; }
+    if (S.unsubWebmakerBlocks) { S.unsubWebmakerBlocks(); S.unsubWebmakerBlocks = null; }
     if (S.presenceInterval) { clearInterval(S.presenceInterval); S.presenceInterval = null; }
     S.rawReservations = {};
     S.requests = {};
     S.fixedSchedules = [];
     S.activityLogs = [];
     S.roomBlocks = [];
+    S.webmakerHolidays = [];
+    S.webmakerHolidayTimes = [];
     S.onlineCount = 0;
     S.unreadNotifCount = 0;
 }
 
+// 월별 시트 정규 시간표 캐시 (app_settings key: sheet_month_YYYY-MM)
+const _monthlySheetCache = new Map();
+const _monthlySheetInflight = new Map();
+const _DAY_OFFSET = { mon: 0, tue: 1, wed: 2, thu: 3, fri: 4, sat: 5, sun: 6 };
+
+function getActiveMonthKey() {
+    if (!S.currentWeekId) return '';
+    try {
+        const { start } = getWeekDateRange(S.currentWeekId);
+        const dt = new Date(start);
+        dt.setDate(start.getDate() + (_DAY_OFFSET[S.activeDay] ?? 0));
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}`;
+    } catch { return ''; }
+}
+
+function ensureMonthlySheetLoaded(monthKey) {
+    if (!monthKey || _monthlySheetCache.has(monthKey) || _monthlySheetInflight.has(monthKey)) return;
+    const p = dbGet('app_settings', { key: `sheet_month_${monthKey}` })
+        .then(row => {
+            const items = Array.isArray(row?.value?.schedules) ? row.value.schedules : null;
+            _monthlySheetCache.set(monthKey, items);
+            _monthlySheetInflight.delete(monthKey);
+            if (items && getActiveMonthKey() === monthKey) {
+                updateMergedReservationsAndRender();
+            }
+        })
+        .catch(() => {
+            _monthlySheetCache.set(monthKey, null);
+            _monthlySheetInflight.delete(monthKey);
+        });
+    _monthlySheetInflight.set(monthKey, p);
+}
+
 function updateMergedReservationsAndRender() {
-    const df = S.fixedSchedules.filter(fs => fs.day === S.activeDay);
+    const monthKey = getActiveMonthKey();
+    ensureMonthlySheetLoaded(monthKey);
+    const monthItems = monthKey ? _monthlySheetCache.get(monthKey) : null;
+    let df;
+    if (Array.isArray(monthItems) && monthItems.length > 0) {
+        // 해당 월의 시트 정규 시간표 + 수동 등록 고정일정(non-sheet) 결합
+        const manualFixed = S.fixedSchedules.filter(fs => fs.day === S.activeDay && fs.source !== 'google_sheets');
+        const monthFixed = monthItems.filter(fs => fs.day === S.activeDay);
+        df = [...monthFixed, ...manualFixed];
+    } else {
+        // 미래 월 등 아직 시트 스냅샷이 없는 경우 최신 월 공통 고정일정 폴백
+        df = S.fixedSchedules.filter(fs => fs.day === S.activeDay);
+    }
     S.reservations = buildMergedReservations(S.rawReservations, df);
     window.renderTable && window.renderTable();
     // 모바일 간편모드의 시간 목록도 같은 데이터를 쓰므로 함께 갱신(실시간 반영).
@@ -239,9 +314,16 @@ function subscribeToFixedSchedules() {
             updateMergedReservationsAndRender();
         } catch (err) { console.error('고정 일정 로드 실패:', err); }
     };
-    // 고정일정 변경(관리자 추가/삭제)을 실시간 반영
+    // 고정일정 및 월별 시트 스냅샷 변경을 실시간 반영
     const channel = supabase.channel('fixed-schedules-all')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'fixed_schedules' }, load)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings' }, (payload) => {
+            const k = payload?.new?.key || payload?.old?.key || '';
+            if (k.startsWith('sheet_month_')) {
+                _monthlySheetCache.delete(k.replace('sheet_month_', ''));
+                updateMergedReservationsAndRender();
+            }
+        })
         .subscribe();
     load();
     S.unsubFixed = () => supabase.removeChannel(channel);
@@ -326,9 +408,48 @@ async function loadTeamsFromDB() {
     window.renderTable && renderTable();
 }
 
+function getActiveDateISO() {
+    if (!S.currentWeekId) return '';
+    try {
+        const { start } = getWeekDateRange(S.currentWeekId);
+        const dt = new Date(start);
+        dt.setDate(start.getDate() + (_DAY_OFFSET[S.activeDay] ?? 0));
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+    } catch { return ''; }
+}
+
+function subscribeWebmakerBlocks() {
+    if (S.unsubWebmakerBlocks) { S.unsubWebmakerBlocks(); S.unsubWebmakerBlocks = null; }
+    const load = async () => {
+        try {
+            const row = await dbGet('app_settings', { key: 'webmaker_blocks' });
+            const val = row?.value || {};
+            S.webmakerHolidays = Array.isArray(val.holidays) ? val.holidays : [];
+            S.webmakerHolidayTimes = Array.isArray(val.holidayTimes) ? val.holidayTimes : [];
+            window.renderTable && renderTable();
+        } catch {}
+    };
+    const channel = supabase.channel('webmaker-blocks-rt')
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.webmaker_blocks' }, load)
+        .subscribe();
+    load();
+    S.unsubWebmakerBlocks = () => supabase.removeChannel(channel);
+}
+
+function getWebmakerBlock(hour, room) {
+    const dateISO = getActiveDateISO();
+    if (!dateISO || !room) return null;
+    const normRoom = String(room).replace(/\s+/g, '');
+    const hol = (S.webmakerHolidays || []).find(h => h.date === dateISO && String(h.room || '').replace(/\s+/g, '') === normRoom);
+    if (hol) return { type: 'holiday', label: '휴일 (홈페이지)', content: hol.category || '', id: hol.id };
+    const ht = (S.webmakerHolidayTimes || []).find(h => h.date === dateISO && h.hour === hour && String(h.room || '').replace(/\s+/g, '') === normRoom);
+    if (ht) return { type: 'holiday_time', label: '휴일시간 (홈페이지)', content: ht.content || ht.time || '', id: ht.id };
+    return null;
+}
+
 export {
     initData, clearAllSubscriptions, updateMergedReservationsAndRender,
     subscribeToReservations, subscribeToRequests, subscribeToFixedSchedules, subscribeToActivityLogs,
-    subscribeRoomBlocks, getRoomBlock, loadTeamsFromDB,
+    subscribeRoomBlocks, getRoomBlock, subscribeWebmakerBlocks, getWebmakerBlock, getActiveDateISO, loadTeamsFromDB,
     rowToReservation, rowToRequest, rowToFixedSchedule, rowToTeam, rowToRoomBlock
 };

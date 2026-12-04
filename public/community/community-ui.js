@@ -2,7 +2,7 @@
  * 커뮤니티 공용 UI 헬퍼 — 렌더 함수 + 토스트 + 시간표시.
  * community-data.js(데이터 레이어) 위에서 동작. 디자인 클래스는 assets/everytime.css 사용.
  */
-import { BOARDS, boardName, authorLabel, startPresence, subscribeOnlineCount } from './community-data.js?v=9';
+import { BOARDS, boardName, authorLabel, startPresence, subscribeOnlineCount } from './community-data.js?v=10';
 
 /** 상단 헤더에 '접속자 N명' 배지를 띄우고 실시간 갱신(모든 커뮤니티 페이지 공용). */
 let _onlineMounted = false;
@@ -107,7 +107,9 @@ export function avatarHTML(item, size = '') {
   return `<span class="${cls} anon">${ANON_SVG}</span>`;
 }
 
-/** 페이스북식 이미지 그리드 (1~8장, 8장 초과는 8번째 타일에 +N 블러 오버레이) */
+/** 페이스북식 이미지 그리드 (1~8장, 8장 초과는 8번째 타일에 +N 블러 오버레이).
+ *  타일마다 data-lb-i 를 심어 라이트박스(전체보기)에서 시작 인덱스로 쓴다.
+ *  8장 초과분도 라이트박스에서는 전부 넘겨볼 수 있다(그리드에만 안 보임). */
 export function imageGridHTML(urls) {
   if (!urls || !urls.length) return '';
   const n = urls.length;
@@ -116,9 +118,117 @@ export function imageGridHTML(urls) {
   let cells = '';
   for (let i = 0; i < shown; i++) {
     const overlay = (i === shown - 1 && n > 8) ? `<div class="more-overlay">+${n - 8}</div>` : '';
-    cells += `<div class="ph"><img src="${esc(urls[i])}" alt="" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1">${overlay}</div>`;
+    cells += `<div class="ph" data-lb-i="${i}"><img src="${esc(urls[i])}" alt="" loading="lazy" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:1">${overlay}</div>`;
   }
   return `<div class="grid ${cls}">${cells}</div>`;
+}
+
+/* ─────────────────────────── 이미지 전체보기(라이트박스) ───────────────────────────
+ * 그리드 타일은 object-fit:cover 로 잘려 보이므로, 원본 비율 전체를 보려면 별도 뷰어가 필요하다.
+ * 페이지마다 따로 붙이지 않도록 document 레벨에 위임 핸들러를 1회만 심는다.
+ * 피드 카드는 전체가 <a> 라서, 캡처 단계에서 가로채 링크 이동을 막아야 한다.
+ */
+let _lb = null;
+function buildLightbox() {
+  if (_lb) return _lb;
+  const el = document.createElement('div');
+  el.className = 'lightbox';
+  el.innerHTML = `
+    <button class="lb-close" type="button" aria-label="닫기">&times;</button>
+    <button class="lb-nav prev" type="button" aria-label="이전 사진">&#10094;</button>
+    <img class="lb-img" alt="" />
+    <button class="lb-nav next" type="button" aria-label="다음 사진">&#10095;</button>
+    <div class="lb-count"></div>`;
+  document.body.appendChild(el);
+
+  const state = { urls: [], i: 0 };
+  const imgEl = el.querySelector('.lb-img');
+  const countEl = el.querySelector('.lb-count');
+  const prevBtn = el.querySelector('.lb-nav.prev');
+  const nextBtn = el.querySelector('.lb-nav.next');
+
+  function paint() {
+    imgEl.src = state.urls[state.i] || '';
+    const many = state.urls.length > 1;
+    countEl.textContent = many ? `${state.i + 1} / ${state.urls.length}` : '';
+    prevBtn.style.display = many ? '' : 'none';
+    nextBtn.style.display = many ? '' : 'none';
+  }
+  function go(delta) {
+    if (!state.urls.length) return;
+    state.i = (state.i + delta + state.urls.length) % state.urls.length;
+    paint();
+  }
+  function close() {
+    el.classList.remove('open');
+    document.body.style.overflow = '';
+    imgEl.src = '';
+  }
+
+  el.querySelector('.lb-close').onclick = close;
+  prevBtn.onclick = e => { e.stopPropagation(); go(-1); };
+  nextBtn.onclick = e => { e.stopPropagation(); go(+1); };
+  // 사진 바깥(배경) 클릭으로 닫기. 사진 자체 클릭은 유지.
+  el.addEventListener('click', e => { if (e.target === el) close(); });
+  document.addEventListener('keydown', e => {
+    if (!el.classList.contains('open')) return;
+    if (e.key === 'Escape') close();
+    else if (e.key === 'ArrowLeft') go(-1);
+    else if (e.key === 'ArrowRight') go(+1);
+  });
+  // 모바일 스와이프
+  let sx = null;
+  el.addEventListener('touchstart', e => { sx = e.touches[0]?.clientX ?? null; }, { passive: true });
+  el.addEventListener('touchend', e => {
+    if (sx == null) return;
+    const dx = (e.changedTouches[0]?.clientX ?? sx) - sx;
+    if (Math.abs(dx) > 50) go(dx < 0 ? +1 : -1);
+    sx = null;
+  }, { passive: true });
+
+  _lb = {
+    open(urls, startIndex = 0) {
+      state.urls = urls.filter(Boolean);
+      if (!state.urls.length) return;
+      state.i = Math.min(Math.max(0, startIndex), state.urls.length - 1);
+      paint();
+      el.classList.add('open');
+      document.body.style.overflow = 'hidden'; // 배경 스크롤 잠금
+    },
+  };
+  return _lb;
+}
+
+/** 사진 전체보기 뷰어를 띄운다. */
+export function openLightbox(urls, startIndex = 0) {
+  buildLightbox().open(urls, startIndex);
+}
+
+/** 이미지 그리드 클릭 → 전체보기. 페이지당 1회 호출(중복 호출은 무시). */
+let _lbWired = false;
+export function mountLightbox() {
+  if (_lbWired) return;
+  _lbWired = true;
+  document.addEventListener('click', e => {
+    const tile = e.target.closest('.grid .ph');
+    if (!tile) return;
+    const grid = tile.closest('.grid');
+    // 그리드가 렌더될 때 붙여둔 원본 URL 목록(8장 초과분 포함)을 사용
+    const urls = grid?._lbUrls || [...grid.querySelectorAll('img')].map(im => im.src);
+    if (!urls.length) return;
+    // 피드 카드는 전체가 <a> — 상세 페이지로 새지 않게 캡처 단계에서 막는다.
+    e.preventDefault();
+    e.stopPropagation();
+    openLightbox(urls, Number(tile.dataset.lbI) || 0);
+  }, true);
+}
+
+/** 이미지 그리드를 slot 에 렌더하고, 전체보기용 원본 URL 목록을 함께 보관한다. */
+export function mountImageGrid(slot, urls) {
+  if (!slot || !urls || !urls.length) return;
+  slot.innerHTML = imageGridHTML(urls);
+  const grid = slot.querySelector('.grid');
+  if (grid) grid._lbUrls = urls;
 }
 
 /** 피드 카드 1개 (a.post → post-detail.html?id=) */

@@ -606,6 +606,9 @@ async function loginUser(username, password) {
         role: userRow.role,
         allowedTeams: userRow.allowed_teams || [],
         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
+        department: (userRow.data && userRow.data.department) || '',
+        reserveDept: !!(userRow.data && userRow.data.reserveDept),
+        deptMode: (userRow.data && userRow.data.deptMode) || 'team',
     };
 }
 
@@ -683,8 +686,8 @@ function updateHeader() {
         const name = S.currentUser.displayName || S.currentUser.username || '사용자';
         const firstChar = name ? name[0] : '👤';
         el.innerHTML = `<div class="flex items-center gap-1.5 sm:gap-2">
-            <span id="online-count-badge" class="${S.onlineCount===0?'hidden':''} text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full hidden sm:inline-flex items-center gap-1"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse inline-block"></span>${S.onlineCount}명 접속 중</span>
-            <div class="hidden sm:flex items-center gap-1.5 ${isAdmin() ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-teal-50 border-teal-100 text-teal-700'} px-2.5 py-1.5 rounded-xl border text-xs font-bold">
+            <span id="online-count-badge" class="${S.onlineCount===0?'hidden':'inline-flex'} text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full items-center gap-1 whitespace-nowrap"><span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse inline-block"></span>${S.onlineCount}명 접속 중</span>
+            <div class="hidden sm:flex items-center gap-1.5 ${isAdmin() ? 'bg-amber-50 border-amber-200 text-amber-700' : 'bg-teal-50 border-teal-100 text-teal-700'} px-2.5 py-1.5 rounded-xl border text-xs font-bold whitespace-nowrap">
                 ${S.currentUser.photoUrl ? `<img src="${esc(S.currentUser.photoUrl)}" class="w-5 h-5 rounded-full object-cover shrink-0">` : ''}
                 <span>${roleLabel} ${esc(name)}</span>
                 ${isAdmin() ? `<a href="admin.html" class="text-xs text-amber-600 hover:text-amber-800 font-semibold border-l border-amber-200 pl-2 transition-colors">관리</a>` : ''}
@@ -703,6 +706,7 @@ function updateHeader() {
             <button id="logout-btn" class="text-slate-400 hover:text-red-500 transition-colors p-1.5 rounded-lg hover:bg-red-50" title="로그아웃"><i data-lucide="log-out" class="w-4 h-4"></i></button>
         </div>`;
         document.getElementById('chpw-btn')?.addEventListener('click', () => { document.getElementById('chpw-form')?.reset(); document.getElementById('chpw-error')?.classList.add('hidden'); showModal('change-pw-modal'); });
+        window.renderOnlineCount && window.renderOnlineCount();
         document.getElementById('logout-btn').addEventListener('click', () => {
             showConfirm('정말 로그아웃 하시겠습니까?', { title: '로그아웃', okText: '로그아웃', danger: false }).then(ok => { if (ok) doLogout(); });
         });

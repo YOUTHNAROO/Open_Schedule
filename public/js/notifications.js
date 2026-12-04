@@ -81,9 +81,9 @@ async function toggleNotifPanel() {
 
     const pushSupported = 'Notification' in window && window.__osPushOk;
     const pushBanner = pushSupported && Notification.permission === 'default'
-        ? `<div class="flex items-center justify-between px-4 py-2.5 bg-indigo-50 border-b border-indigo-100">
-            <span class="text-[11px] text-indigo-700 font-medium">📲 푸시 알림을 허용하면 앱 밖에서도 알림을 받아요</span>
-            <button onclick="promptPushPermission()" class="text-[10px] font-bold text-white bg-indigo-500 hover:bg-indigo-600 px-2 py-1 rounded-lg shrink-0 ml-2">허용</button>
+        ? `<div class="flex items-center justify-between gap-2 px-4 py-2.5 bg-slate-50 border-b border-slate-100">
+            <span class="text-[11px] text-slate-600 font-medium leading-snug">예약 승인·변경 소식을 사이트에 접속하지 않아도 받아볼 수 있어요.</span>
+            <button onclick="promptPushPermission()" class="text-[10px] font-bold text-teal-700 bg-white border border-teal-200 hover:bg-teal-50 px-2.5 py-1 rounded-lg shrink-0 transition-colors">알림 켜기</button>
           </div>` : '';
 
     if (!notifs || notifs.length === 0) {

@@ -1,16 +1,29 @@
 {
   "name": "youthnaroo-schedule",
-  "version": "2.0.0",
+  "version": "4.0.0",
   "description": "유스나루 활동단 공간 예약 시스템",
   "main": "index.html",
   "scripts": {
     "copy-files": "cp index.html admin.html firebase-config.js google-apps-script.js favicon.png favicon.ico apple-touch-icon.png public/",
-    "deploy": "npm run copy-files && firebase deploy"
+    "deploy": "npm run copy-files && firebase deploy",
+    "android:sync": "npx cap sync android",
+    "android:apk": "bash scripts/build-android.sh assembleDebug",
+    "android:release-apk": "bash scripts/build-android.sh assembleRelease",
+    "android:aab": "bash scripts/build-android.sh bundleRelease",
+    "android:install": "bash scripts/build-android.sh installDebug"
   },
   "keywords": [],
   "author": "minu@youthnaroo.or.kr",
   "license": "ISC",
   "dependencies": {
+    "@capacitor/android": "^6.2.3",
+    "@capacitor/app": "^6.0.3",
+    "@capacitor/core": "^6.2.3",
+    "@capacitor/splash-screen": "^6.0.4",
+    "@capacitor/status-bar": "^6.0.3",
     "firebase-admin": "^13.10.0"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.2.3"
   }
 }

@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://cxgozixnyphebskuhyjk.supabase.co" />
 <title>게시글 · 유스나루</title>
-<link rel="stylesheet" href="assets/everytime.css?v=9" />
+<link rel="stylesheet" href="assets/everytime.css?v=10" />
 <script src="../env.js"></script>
 <style>
   .detail-body{flex:1;overflow-y:auto;padding-bottom:88px;background:var(--surface)}
@@ -84,11 +88,12 @@
   import {
     requireLoginOrRedirect, getPost, getPostImages, subscribeComments, addComment,
     toggleLike, hasLiked, toggleScrap, toggleCommentLike, reportPost, boardName, ensureBoardsLoaded
-  } from './community-data.js?v=9';
-  import { avatarHTML, imageGridHTML, authorLabel, timeAgo, esc, toast, linkify, mountOnlineBadge } from './community-ui.js?v=9';
+  } from './community-data.js?v=10';
+  import { avatarHTML, mountImageGrid, mountLightbox, authorLabel, timeAgo, esc, toast, linkify, mountOnlineBadge } from './community-ui.js?v=10';
 
   await requireLoginOrRedirect();
   mountOnlineBadge();
+  mountLightbox();   // 사진 탭 → 전체보기
   await ensureBoardsLoaded();
   const $ = id => document.getElementById(id);
   const postId = new URLSearchParams(location.search).get('id');
@@ -171,11 +176,19 @@
   liked = await hasLiked(postId);
   renderPost(post);
 
-  // 이미지(하위컬렉션 base64)는 상세에서만 로드
+  // 이미지(하위컬렉션 base64) 로드. await 하지 않는다 —
+  // 예전엔 이미지가 다 올 때까지 아래 댓글 구독까지 멈춰서 체감 로딩이 느렸다.
   if (post && post.imageCount > 0) {
-    const urls = await getPostImages(postId);
     const box = document.getElementById('postImages');
-    if (box && urls.length) box.innerHTML = imageGridHTML(urls);
+    // 도착 전에도 자리를 잡아둬야 이미지가 뜰 때 본문이 밀리지 않는다.
+    if (box) { box.className = 'post-imgs'; box.dataset.imgsN = post.imageCount; }
+    getPostImages(postId)
+      .then(urls => {
+        if (!box) return;
+        if (urls.length) mountImageGrid(box, urls);
+        else box.remove();
+      })
+      .catch(() => { box?.remove(); });
   }
 
   // 좋아요/스크랩

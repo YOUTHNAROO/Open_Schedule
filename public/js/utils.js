@@ -15,8 +15,28 @@ function getTeam(teamId) {
     return S.TEAMS.find(t => t.id === teamId);
 }
 
+function getTeamLeaderName(team) {
+    const ids = team?.leaderIds || (team?.leaderId ? [team.leaderId] : []);
+    if (!ids.length) return '';
+    const leader = (S.USERS_CACHE || []).find(u => ids.includes(u.id));
+    return leader?.displayName || leader?.username || '';
+}
+
 function isAdmin() {
     return S.currentUser && (S.currentUser.role === 'superadmin' || S.currentUser.role === 'admin');
+}
+
+// 두 예약이 같은 묶음(표에서 한 블록으로 병합되고, 취소 시 함께 고를 수 있는 단위)인지 판정.
+// 활동단 키가 같아도 담당자나 신청자가 다르면 별개 예약으로 본다.
+function isSameBookingGroup(a, b) {
+    if (!a || !b) return false;
+    return (a.teamKey || a.teamId) === (b.teamKey || b.teamId)
+        && (a.teamName || '') === (b.teamName || '')
+        && !!a.isFixed === !!b.isFixed
+        && (a.userName || '') === (b.userName || '')
+        && (a.applicantName || '') === (b.applicantName || '')
+        && (a.sheetColor || '') === (b.sheetColor || '')
+        && (a.source || 'internal') === (b.source || 'internal');
 }
 
 function esc(s) {
@@ -121,4 +141,4 @@ function koErr(e) {
     return '오류가 발생했습니다. 잠시 후 다시 시도해주세요.';
 }
 
-export { getWeekId, getTeam, isAdmin, esc, isValidHexColor, normalizeColor, getTextColorForBg, getWeekDateRange, getWeeksInMonth, formatWeekLabel, formatPhone, koErr };
+export { getWeekId, getTeam, getTeamLeaderName, isAdmin, isSameBookingGroup, esc, isValidHexColor, normalizeColor, getTextColorForBg, getWeekDateRange, getWeeksInMonth, formatWeekLabel, formatPhone, koErr };

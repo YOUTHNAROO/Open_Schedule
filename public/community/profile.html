@@ -3,8 +3,12 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<link rel="preconnect" href="https://www.gstatic.com" crossorigin />
+<link rel="preconnect" href="https://firestore.googleapis.com" crossorigin />
+<link rel="preconnect" href="https://esm.sh" crossorigin />
+<link rel="dns-prefetch" href="https://cxgozixnyphebskuhyjk.supabase.co" />
 <title>프로필 · 유스나루</title>
-<link rel="stylesheet" href="assets/everytime.css?v=9" />
+<link rel="stylesheet" href="assets/everytime.css?v=10" />
 <script src="../env.js"></script>
 <style>
   .prof-top{background:var(--surface);padding:22px 18px 18px;border-bottom:1px solid var(--border)}
@@ -134,8 +138,8 @@
 </div>
 
 <script type="module">
-  import { requireLoginOrRedirect, getCurrentUser, getProfileStats, getMyPosts, getMyComments, getMyScraps, updateMyProfile, compressToDataUrl, logout, boardName } from './community-data.js?v=9';
-  import { esc, timeAgo, toast, emptyHTML, mountOnlineBadge } from './community-ui.js?v=9';
+  import { requireLoginOrRedirect, getCurrentUser, getProfileStats, getMyPosts, getMyComments, getMyScraps, updateMyProfile, compressToDataUrl, logout, boardName } from './community-data.js?v=10';
+  import { esc, timeAgo, toast, emptyHTML, mountOnlineBadge } from './community-ui.js?v=10';
 
   const me = await requireLoginOrRedirect();
   mountOnlineBadge();

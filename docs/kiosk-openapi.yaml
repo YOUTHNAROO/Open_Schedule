@@ -1,0 +1,429 @@
+openapi: 3.0.3
+info:
+  title: 유스나루 공간 예약 시스템 키오스크 API
+  version: 1.0.0
+  description: |
+    마포청소년센터 유스나루 공간 예약 시스템의 키오스크·전광판·외부 연동용 REST API 및 웹훅 관리 스펙입니다.
+    모든 보호 엔드포인트는 `X-API-Key` 헤더(또는 `Authorization: Bearer yn_...`) 인증이 필요합니다.
+servers:
+  - url: https://cxgozixnyphebskuhyjk.supabase.co/functions/v1/kiosk-api
+    description: Production (Supabase Edge Functions)
+
+security:
+  - ApiKeyAuth: []
+
+components:
+  securitySchemes:
+    ApiKeyAuth:
+      type: apiKey
+      in: header
+      name: X-API-Key
+      description: 관리자 페이지 [API · 웹훅] 탭에서 발급한 키 (예: yn_live_...)
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        ok:
+          type: boolean
+          example: false
+        error:
+          type: object
+          properties:
+            code:
+              type: string
+              example: SLOT_CONFLICT
+            message:
+              type: string
+            details:
+              type: object
+    Reservation:
+      type: object
+      properties:
+        id:
+          type: integer
+          nullable: true
+        key:
+          type: string
+          example: 14:00-소리나루
+        date:
+          type: string
+          format: date
+          example: "2026-12-01"
+        weekId:
+          type: string
+          example: 2026-W49
+        dayId:
+          type: string
+          enum: [mon, tue, wed, thu, fri, sat, sun]
+        room:
+          type: string
+          example: 소리나루
+        startHour:
+          type: string
+          example: "14:00"
+        endHour:
+          type: string
+          example: "15:00"
+        status:
+          type: string
+          enum: [approved, pending, tentative]
+        source:
+          type: string
+          enum: [internal, kiosk, webmaker, google_sheets, fixed]
+        teamId:
+          type: string
+          example: dahim
+        teamName:
+          type: string
+          example: 레브
+        lessonName:
+          type: string
+          example: 밴드 합주
+        applicantName:
+          type: string
+          example: 김유스
+        leaderName:
+          type: string
+          example: 김은태
+        note:
+          type: string
+        checkedIn:
+          type: boolean
+        checkedInAt:
+          type: string
+          nullable: true
+    CreateReservationRequest:
+      type: object
+      required: [date, room, startHour]
+      properties:
+        date:
+          type: string
+          format: date
+          example: "2026-12-01"
+        room:
+          type: string
+          example: 소리나루
+        startHour:
+          type: string
+          example: "14:00"
+        endHour:
+          type: string
+          example: "16:00"
+        teamId:
+          type: string
+          default: external
+        teamName:
+          type: string
+          example: 레브
+        lessonName:
+          type: string
+          example: 밴드 합주
+        applicantName:
+          type: string
+          example: 김유스
+        leaderName:
+          type: string
+          example: 김은태
+        department:
+          type: string
+        note:
+          type: string
+          example: 키오스크 현장 예약
+        kioskId:
+          type: string
+          example: kiosk-1f
+        status:
+          type: string
+          enum: [approved, pending]
+          default: approved
+    WebhookEndpoint:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        url:
+          type: string
+          format: uri
+        secret:
+          type: string
+        events:
+          type: array
+          items:
+            type: string
+        is_active:
+          type: boolean
+        last_status_code:
+          type: integer
+          nullable: true
+        last_triggered_at:
+          type: string
+          format: date-time
+          nullable: true
+
+paths:
+  /v1/health:
+    get:
+      summary: API 서버 상태 및 현재 KST 시각 조회
+      security: []
+      responses:
+        "200":
+          description: 정상 응답
+  /v1/rooms:
+    get:
+      summary: 층별 공간(23개 실) 및 운영시간 목록 조회
+      responses:
+        "200":
+          description: 공간 목록 반환
+  /v1/teams:
+    get:
+      summary: 활동단 및 홈페이지 동아리 목록 조회
+      responses:
+        "200":
+          description: 활동단/동아리 목록 반환
+  /v1/schedule/now:
+    get:
+      summary: 키오스크 대기화면용 실시간 공간 현황판 조회
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+        - name: floor
+          in: query
+          schema: { type: string }
+        - name: room
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 현재 시간 기준 사용/가용 현황 반환
+  /v1/schedule:
+    get:
+      summary: 일간 통합 시간표 조회 (예약 + 정규일정 + 휴일 + 차단 병합)
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+        - name: floor
+          in: query
+          schema: { type: string }
+        - name: room
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 시간표 반환
+  /v1/availability:
+    get:
+      summary: 특정 날짜/공간의 예약 가능 시간대 조회
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+        - name: room
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 예약 가능/불가 시간대 반환
+  /v1/reservations:
+    get:
+      summary: 예약 목록 조회 (단일 날짜 또는 최대 62일 기간)
+      parameters:
+        - name: date
+          in: query
+          schema: { type: string, format: date }
+        - name: from
+          in: query
+          schema: { type: string, format: date }
+        - name: to
+          in: query
+          schema: { type: string, format: date }
+        - name: room
+          in: query
+          schema: { type: string }
+        - name: teamId
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [approved, pending] }
+        - name: source
+          in: query
+          schema: { type: string, enum: [internal, kiosk, webmaker, google_sheets] }
+      responses:
+        "200":
+          description: 예약 목록
+    post:
+      summary: 단일 또는 연속 시간대 원자 예약 생성
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateReservationRequest"
+      responses:
+        "201":
+          description: 예약 생성 성공
+        "409":
+          description: 시간대 충돌
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ErrorResponse"
+    delete:
+      summary: 날짜/공간/시간 범위 기반 예약 취소
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [date, room]
+              properties:
+                date: { type: string, format: date }
+                room: { type: string }
+                startHour: { type: string, example: "14:00" }
+                endHour: { type: string, example: "16:00" }
+                hours:
+                  type: array
+                  items: { type: string }
+                reason: { type: string }
+      responses:
+        "200":
+          description: 취소 성공
+  /v1/reservations/{id}:
+    get:
+      summary: 예약 단건 상세 조회
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 예약 상세
+        "404":
+          description: 없음
+    patch:
+      summary: 예약 정보 수정 또는 승인 상태 변경
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                note: { type: string }
+                memo: { type: string }
+                lessonName: { type: string }
+                applicantName: { type: string }
+                leaderName: { type: string }
+                status: { type: string, enum: [approved, pending] }
+      responses:
+        "200":
+          description: 수정 완료
+    delete:
+      summary: 예약 단건 취소
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 취소 완료
+  /v1/reservations/{id}/checkin:
+    post:
+      summary: 키오스크 현장 입실 체크인
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                kioskId: { type: string, example: kiosk-1f }
+                headcount: { type: integer, example: 4 }
+      responses:
+        "200":
+          description: 체크인 완료
+  /v1/webhooks:
+    get:
+      summary: 등록된 웹훅 목록 조회
+      responses:
+        "200":
+          description: 웹훅 목록
+    post:
+      summary: 새 웹훅 엔드포인트 등록
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, url]
+              properties:
+                name: { type: string, example: 1층 키오스크 수신 서버 }
+                url: { type: string, format: uri }
+                events:
+                  type: array
+                  items: { type: string }
+      responses:
+        "201":
+          description: 등록 성공
+  /v1/webhooks/{id}:
+    patch:
+      summary: 웹훅 설정 수정
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 수정 완료
+    delete:
+      summary: 웹훅 삭제
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 삭제 완료
+  /v1/webhooks/{id}/test:
+    post:
+      summary: 웹훅 테스트 이벤트(webhook.test) 즉시 발송
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: 발송 결과 반환
+  /v1/webhooks/deliveries:
+    get:
+      summary: 최근 웹훅 발송 이력 조회
+      parameters:
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30, maximum: 100 }
+        - name: endpointId
+          in: query
+          schema: { type: string }
+      responses:
+        "200":
+          description: 발송 로그 목록

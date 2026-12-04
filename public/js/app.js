@@ -6,7 +6,7 @@ import { esc, isAdmin, getTeam, formatWeekLabel } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, fetchClientIP } from './ui.js';
 import { loginUser, doLogout, updateHeader, switchLoginTab, handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, handleLoginSubmit, SECURITY_QUESTIONS, migrateLegacyUserToSupabase, configureRegistrationForm } from './auth.js';
 import { initData, clearAllSubscriptions } from './data.js';
-import { initOneSignal } from './push.js';
+import { initOneSignal, logoutOneSignal } from './push.js';
 import { markAllNotifsRead, toggleNotifPanel } from './notifications.js';
 import { renderTable, renderDayTabs, renderTeamSelectors, renderAdminSection, renderSideLogs, setLogFilter, switchDay, closeReservationDetails } from './render.js';
 import { setupLeftNav, setupSideTabs, setupFixedForm, renderLeftNav } from './sidebar.js';
@@ -182,6 +182,8 @@ async function initApp() {
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
                         department: (userRow.data && userRow.data.department) || '',
+                        reserveDept: !!(userRow.data && userRow.data.reserveDept),
+                        deptMode: (userRow.data && userRow.data.deptMode) || 'team',
                     };
                     // 교실 즐겨찾기(app_users.data.favoriteRooms)를 메모리로 주입
                     loadFavorites(userRow);
@@ -239,6 +241,7 @@ async function initApp() {
             S.favoriteRooms = [];
             S.roomFilter = 'all';
             resetSimpleModeOnLogout();
+            logoutOneSignal();
             clearAllSubscriptions();
             showModal('login-modal'); // 먼저 로그인 화면을 띄워 빈 화면 방지
             try {
