@@ -2,7 +2,7 @@ import S from './state.js';
 import { FLOORS, DAYS, HOURS, EMPTY_SLOT_TEXT } from './constants.js';
 import { esc, getTeam, isAdmin, getWeekDateRange, getWeekId, formatWeekLabel } from './utils.js';
 import { showToast } from './ui.js';
-import { getRoomBlock } from './data.js';
+import { getRoomBlock, getWebmakerBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 import { makeReservation, showRangeReserveModal } from './reservations.js';
 import { getReservationCardStyle, showBookingTypeModal } from './render.js';
@@ -181,6 +181,8 @@ function renderSimpleStep2() {
 function canBookSimpleSlot(hour, room) {
     if (!S.currentUser) return false;
     if (!S.selectedTeamId) return false;
+    const wmBlock = getWebmakerBlock(hour, room);
+    if (wmBlock && !isAdmin()) return false;
     const block = getRoomBlock(hour, room);
     if (block && !isAdmin()) {
         const isCustomBlock = block.allowedTeamId === '__custom__';
@@ -227,8 +229,16 @@ function renderSimpleStep3() {
     c.innerHTML = HOURS.map(hour => {
         const key = `${hour}-${S.simpleRoom}`.replace(/\//g, '_');
         const res = S.reservations[key];
+        const wmBlock = getWebmakerBlock(hour, S.simpleRoom);
         const block = getRoomBlock(hour, S.simpleRoom);
         const canBook = !res && canBookSimpleSlot(hour, S.simpleRoom);
+
+        if (!res && wmBlock) {
+            return `<div class="w-full text-left px-3 py-2.5 rounded-xl border-2 border-rose-200 bg-rose-50/80 opacity-85">
+                <div class="flex items-center justify-between"><span class="text-sm font-bold text-rose-700">${hour}</span><span class="text-[9px] font-bold text-rose-600">🚫 ${wmBlock.type === 'holiday' ? '휴일' : '휴일시간'}</span></div>
+                <p class="text-[11px] font-semibold text-rose-600 mt-0.5">${esc(wmBlock.content || '홈페이지 차단')}</p>
+            </div>`;
+        }
 
         if (res) {
             const team = getTeam(res.teamId);

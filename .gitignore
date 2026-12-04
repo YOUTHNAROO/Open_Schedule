@@ -79,3 +79,17 @@ supabase/.branches/
 .DS_Store
 **/.DS_Store
 .claude/
+
+# Android / Capacitor 빌드 산출물 및 비밀 설정
+android/local.properties
+android/keystore.properties
+android/app/google-services.json
+android/**/*.jks
+android/**/*.keystore
+android/.gradle/
+android/build/
+android/app/build/
+android/capacitor-cordova-android-plugins/build/
+android/app/src/main/assets/public/
+android/app/src/main/assets/capacitor.config.json
+android/app/src/main/assets/capacitor.plugins.json

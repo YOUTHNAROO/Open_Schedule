@@ -31,6 +31,7 @@
     import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
     // Supabase로 데이터 통일 중 — 유저/팀/초대코드는 Supabase, 자격증명은 Firebase Auth.
     import { supabase, dbGet, dbGetMany, dbInsert, dbUpdate, dbDelete } from './js/supabase.js';
+    import { parseSheetMatrix, DEFAULT_SHEET_COLOR_MAP } from './js/sheet-parser.js';
 
     // ========== FIREBASE CONFIG ==========
     const firebaseConfig = {
@@ -636,19 +637,30 @@
     // ========== PENDING REQUESTS (reservation_requests) ==========
     const DAY_LABELS = { mon:'월', tue:'화', wed:'수', thu:'목', fri:'금', sat:'토', sun:'일' };
 
-    // 관리자 페이지 실시간 구독: 새 예약 신청/변경 시 대시보드 자동 갱신(새로고침 불필요).
+    // 관리자 페이지 실시간 구독: 예약·활동로그·홈페이지 연동 상태 변경 시 현재 탭 자동 갱신(새로고침 불필요).
     let _adminRtWired = false;
     function setupAdminRealtime() {
       if (_adminRtWired) return;
       _adminRtWired = true;
-      let t = null;
+      let tDash = null, tAct = null, tWm = null;
       const refreshIfDashboard = () => {
-        clearTimeout(t);
-        t = setTimeout(() => { if (activeTab === 'dashboard') renderDashboard(); }, 400);
+        clearTimeout(tDash);
+        tDash = setTimeout(() => { if (activeTab === 'dashboard') renderDashboard(); }, 400);
+      };
+      const refreshIfActivity = () => {
+        _activityLogsCache = null;
+        clearTimeout(tAct);
+        tAct = setTimeout(() => { if (activeTab === 'activity-logs') renderActivityLogs(); }, 400);
+      };
+      const refreshIfWebmaker = () => {
+        clearTimeout(tWm);
+        tWm = setTimeout(() => { if (activeTab === 'webmaker') renderWebmakerPanel(); }, 400);
       };
       supabase.channel('admin-reservations-rt')
         .on('postgres_changes', { event: '*', schema: 'public', table: 'reservations' }, refreshIfDashboard)
         .on('postgres_changes', { event: '*', schema: 'public', table: 'reservation_requests' }, refreshIfDashboard)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'activity_logs' }, refreshIfActivity)
+        .on('postgres_changes', { event: '*', schema: 'public', table: 'app_settings', filter: 'key=eq.webmaker_sync_state' }, refreshIfWebmaker)
         .subscribe();
     }
 
@@ -843,6 +855,8 @@
       else if (tab === 'activity-logs') await renderActivityLogs(logPage.activity);
       else if (tab === 'archive') await renderArchive();
       else if (tab === 'sheets') await renderSheetsSettings();
+      else if (tab === 'webmaker') await renderWebmakerPanel();
+      else if (tab === 'kiosk-api') await renderKioskApiPanel();
       else if (tab === 'invite-codes') await renderInviteCodes();
       else if (tab === 'contributors') await renderContributors();
     }
@@ -1051,7 +1065,7 @@
       if (!panel) return;
       panel.innerHTML = `<div class="text-center py-16 text-slate-400"><div class="w-8 h-8 border-4 border-slate-200 border-t-teal-500 rounded-full animate-spin mx-auto mb-4"></div>로딩 중...</div>`;
       const [stats, pendingList] = await Promise.all([getDashboardStats(), getPendingRequests()]);
-      const ACTION_COLOR = { '예약_생성': 'bg-emerald-100 text-emerald-700', '예약_취소': 'bg-slate-100 text-slate-600', '예약_강제취소': 'bg-red-100 text-red-700', '고정일정_추가': 'bg-blue-100 text-blue-700', '고정일정_삭제': 'bg-orange-100 text-orange-700', '주간리셋': 'bg-purple-100 text-purple-700', '사용자_생성': 'bg-teal-100 text-teal-700', '사용자_수정': 'bg-yellow-100 text-yellow-700', '사용자_삭제': 'bg-red-100 text-red-700', '활동단_추가': 'bg-indigo-100 text-indigo-700', '활동단_삭제': 'bg-rose-100 text-rose-700', '예약_승인': 'bg-emerald-100 text-emerald-700', '예약_거절': 'bg-red-100 text-red-700', '설정_변경': 'bg-slate-100 text-slate-600' };
+      const ACTION_COLOR = { '예약_생성': 'bg-emerald-100 text-emerald-700', '예약_취소': 'bg-slate-100 text-slate-600', '예약_강제취소': 'bg-red-100 text-red-700', '고정일정_추가': 'bg-blue-100 text-blue-700', '고정일정_삭제': 'bg-orange-100 text-orange-700', '주간리셋': 'bg-purple-100 text-purple-700', '사용자_생성': 'bg-teal-100 text-teal-700', '사용자_수정': 'bg-yellow-100 text-yellow-700', '사용자_삭제': 'bg-red-100 text-red-700', '활동단_추가': 'bg-indigo-100 text-indigo-700', '활동단_삭제': 'bg-rose-100 text-rose-700', '예약_승인': 'bg-emerald-100 text-emerald-700', '예약_거절': 'bg-red-100 text-red-700', '설정_변경': 'bg-slate-100 text-slate-600', '홈페이지_예약연동': 'bg-indigo-100 text-indigo-700', '홈페이지_예약승인': 'bg-teal-100 text-teal-700', '홈페이지_예약취소': 'bg-rose-100 text-rose-700', '키오스크_예약생성': 'bg-cyan-100 text-cyan-700', '키오스크_예약수정': 'bg-sky-100 text-sky-700', '키오스크_예약취소': 'bg-rose-100 text-rose-700', '키오스크_입실체크인': 'bg-emerald-100 text-emerald-700' };
 
       // 슬롯(주차|요일|key) 단위 그룹핑 — 라디오 단일 선택으로 "슬롯당 1팀 승인"을 구조적으로 강제.
       const slotGroups = [];
@@ -1440,7 +1454,7 @@
     }
 
     // ========== RENDER: ACTIVITY LOGS ==========
-    const ACTIVITY_ACTION_COLOR = { '예약_생성': 'bg-emerald-100 text-emerald-700', '예약_취소': 'bg-slate-100 text-slate-600', '예약_강제취소': 'bg-red-100 text-red-700', '예약_승인': 'bg-emerald-100 text-emerald-700', '예약_거절': 'bg-red-100 text-red-700', '고정일정_추가': 'bg-blue-100 text-blue-700', '고정일정_삭제': 'bg-orange-100 text-orange-700', '주간리셋': 'bg-purple-100 text-purple-700', '사용자_생성': 'bg-teal-100 text-teal-700', '사용자_수정': 'bg-yellow-100 text-yellow-700', '사용자_삭제': 'bg-red-100 text-red-700', '사용자_완전삭제': 'bg-red-100 text-red-700', '활동단_추가': 'bg-indigo-100 text-indigo-700', '활동단_수정': 'bg-sky-100 text-sky-700', '활동단_삭제': 'bg-rose-100 text-rose-700' };
+    const ACTIVITY_ACTION_COLOR = { '예약_생성': 'bg-emerald-100 text-emerald-700', '예약_취소': 'bg-slate-100 text-slate-600', '예약_강제취소': 'bg-red-100 text-red-700', '예약_승인': 'bg-emerald-100 text-emerald-700', '예약_거절': 'bg-red-100 text-red-700', '고정일정_추가': 'bg-blue-100 text-blue-700', '고정일정_삭제': 'bg-orange-100 text-orange-700', '주간리셋': 'bg-purple-100 text-purple-700', '사용자_생성': 'bg-teal-100 text-teal-700', '사용자_수정': 'bg-yellow-100 text-yellow-700', '사용자_삭제': 'bg-red-100 text-red-700', '사용자_완전삭제': 'bg-red-100 text-red-700', '활동단_추가': 'bg-indigo-100 text-indigo-700', '활동단_수정': 'bg-sky-100 text-sky-700', '활동단_삭제': 'bg-rose-100 text-rose-700', '홈페이지_예약연동': 'bg-indigo-100 text-indigo-700', '홈페이지_예약승인': 'bg-teal-100 text-teal-700', '홈페이지_예약취소': 'bg-rose-100 text-rose-700', '키오스크_예약생성': 'bg-cyan-100 text-cyan-700', '키오스크_예약수정': 'bg-sky-100 text-sky-700', '키오스크_예약취소': 'bg-rose-100 text-rose-700', '키오스크_입실체크인': 'bg-emerald-100 text-emerald-700' };
     function renderActivityLogResults(page = 1) {
       const res = document.getElementById('activity-log-results');
       if (!res) return;
@@ -1609,28 +1623,84 @@
       
       try {
         const docRef = doc(db, 'system_settings', 'google_sheets');
-        const docSnap = await getDoc(docRef);
         let settings = {
-          spreadsheetId: '',
+          spreadsheetId: '18BJCkk5_2Lddz_gvyGCDW6R0qPie32j683o3ZuknEV0',
           gasWebAppUrl: '',
-          activeTabName: '',
-          apiToken: 'youthnaroo_secret_token_2026'
+          activeTabName: 'AUTO',
+          autoSync: true,
+          syncedMonths: [],
+          lastSyncedAt: '',
+          apiToken: 'youthnaroo_secret_token_2026',
+          colorMap: { ...DEFAULT_SHEET_COLOR_MAP },
         };
-        if (docSnap.exists()) {
-          settings = { ...settings, ...docSnap.data() };
-        }
-        
+        try {
+          const sbCfg = await dbGet('app_settings', { key: 'google_sheets_config' });
+          if (sbCfg?.value) settings = { ...settings, ...sbCfg.value };
+        } catch {}
+        try {
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists()) {
+            const d = docSnap.data();
+            settings = {
+              ...settings,
+              spreadsheetId: settings.spreadsheetId || d.spreadsheetId || '18BJCkk5_2Lddz_gvyGCDW6R0qPie32j683o3ZuknEV0',
+              gasWebAppUrl: settings.gasWebAppUrl || d.gasWebAppUrl || '',
+              activeTabName: settings.activeTabName || 'AUTO',
+              apiToken: settings.apiToken || d.apiToken || 'youthnaroo_secret_token_2026',
+            };
+          }
+        } catch {}
+        if (!settings.activeTabName) settings.activeTabName = 'AUTO';
+        settings.colorMap = { ...DEFAULT_SHEET_COLOR_MAP, ...(settings.colorMap || {}) };
+
+        let _lastParsed = null;
+
+        const renderColorMapRows = (cmap) => Object.entries(cmap).map(([hex, info]) => {
+          const dept = typeof info === 'string' ? info : (info?.dept || '');
+          const manager = typeof info === 'string' ? '' : (info?.manager || '');
+          return `
+            <div class="color-map-row flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5" data-hex="${esc(hex)}">
+              <span class="w-5 h-5 rounded-md border border-slate-300 shrink-0" style="background:${esc(hex)}"></span>
+              <input type="text" class="cm-hex w-20 text-[11px] font-mono px-1.5 py-1 rounded border border-slate-200 bg-white" value="${esc(hex)}" />
+              <input type="text" class="cm-dept flex-1 text-xs px-2 py-1 rounded border border-slate-200 bg-white" value="${esc(dept)}" placeholder="관리 부서 (예: 평생학습팀)" />
+              <input type="text" class="cm-mgr w-24 text-xs px-2 py-1 rounded border border-slate-200 bg-white" value="${esc(manager)}" placeholder="담당자" />
+              <button type="button" class="cm-del text-slate-400 hover:text-red-500 p-1" title="삭제">✕</button>
+            </div>`;
+        }).join('');
+
+        const collectColorMap = () => {
+          const out = {};
+          document.querySelectorAll('#color-map-list .color-map-row').forEach(row => {
+            const hex = row.querySelector('.cm-hex')?.value.trim().toLowerCase();
+            const dept = row.querySelector('.cm-dept')?.value.trim();
+            const manager = row.querySelector('.cm-mgr')?.value.trim();
+            if (/^#[0-9a-f]{6}$/.test(hex) && dept) {
+              out[hex] = { dept, manager, label: dept };
+            }
+          });
+          return out;
+        };
+
         panel.innerHTML = `
-          <div class="max-w-4xl mx-auto space-y-6">
-            <div class="flex items-center justify-between">
+          <div class="max-w-5xl mx-auto space-y-6">
+            <div class="flex items-center justify-between flex-wrap gap-2">
               <div>
-                <h2 class="text-xl font-bold text-slate-900">구글 스프레드시트 실시간 연동 설정</h2>
-                <p class="text-xs text-slate-500 mt-1">예약 시스템 데이터와 구글 시트 양방향 연동을 제어합니다.</p>
+                <h2 class="text-xl font-bold text-slate-900">구글 스프레드시트 ↔ Supabase 연동 설정 (v3)</h2>
+                <p class="text-xs text-slate-500 mt-1">월~금 공통 고정일정 · 날짜 지정 예약 · 하단 (이름) 담당 선생님 · 바탕색 부서 관리 실 자동 반영</p>
               </div>
               <div class="bg-teal-100 text-teal-700 px-3 py-1 rounded-full text-xs font-bold flex items-center gap-1">
-                <i data-lucide="shield-check" class="w-3.5 h-3.5"></i> 양방향 동기화 활성
+                <i data-lucide="zap" class="w-3.5 h-3.5"></i> 월별 자동동기화 활성 (AUTO)
               </div>
             </div>
+
+            ${(settings.syncedMonths && settings.syncedMonths.length) ? `
+            <div class="bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div class="flex items-center gap-2 text-emerald-800 font-semibold">
+                <i data-lucide="check-circle-2" class="w-4 h-4 text-emerald-600 shrink-0"></i>
+                <span>반영 완료된 월 (${settings.syncedMonths.length}개월): <b>${esc(settings.syncedMonths[0])} ~ ${esc(settings.syncedMonths[settings.syncedMonths.length - 1])}</b></span>
+              </div>
+              ${settings.lastSyncedAt ? `<span class="text-[11px] text-emerald-600 font-mono">최근 동기화: ${new Date(settings.lastSyncedAt).toLocaleString('ko-KR')}</span>` : ''}
+            </div>` : ''}
 
             <!-- 설정 폼 카드 -->
             <div class="bg-white rounded-2xl p-6 border border-slate-200 shadow-sm">
@@ -1638,40 +1708,82 @@
                 <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1.5">구글 스프레드시트 ID</label>
-                    <input type="text" id="sheet-id" value="${esc(settings.spreadsheetId)}" placeholder="예: 1ZGDwWe-fppRK8YoSC0XBxx2..." class="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 font-mono" required>
-                    <p class="text-[10px] text-slate-400 mt-1">연동할 구글 스프레드시트 주소(URL)에서 d/와 /edit 사이의 문자열입니다.</p>
+                    <input type="text" id="sheet-id" value="${esc(settings.spreadsheetId)}" placeholder="18BJCkk5_2Lddz_gvyGCDW6R0qPie32j683o3ZuknEV0" class="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 font-mono" required>
+                    <p class="text-[10px] text-slate-400 mt-1">URL의 <code>/d/</code>와 <code>/edit</code> 사이 문자열</p>
                   </div>
                   <div>
                     <label class="block text-xs font-bold text-slate-700 mb-1.5">Google Apps Script 웹 앱 URL</label>
                     <input type="url" id="sheet-gas-url" value="${esc(settings.gasWebAppUrl)}" placeholder="https://script.google.com/macros/s/.../exec" class="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 font-mono" required>
-                    <p class="text-[10px] text-slate-400 mt-1">Apps Script 배포 시 획득한 웹앱 URL입니다.</p>
+                    <p class="text-[10px] text-slate-400 mt-1">Apps Script v3 배포 시 발급된 웹 앱 URL</p>
                   </div>
                 </div>
 
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-4 mt-2">
+                <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
                   <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1.5">보안 API 인증 토큰 (Security API Token)</label>
-                    <input type="text" id="sheet-api-token" value="${esc(settings.apiToken)}" placeholder="보안용 난수 입력" class="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 font-mono" required>
-                    <p class="text-[10px] text-slate-400 mt-1">시트에서 직접 수정 시 이 토큰값으로 인증을 수행합니다. (Apps Script 변수와 일치 필요)</p>
+                    <label class="block text-xs font-bold text-slate-700 mb-1.5">보안 API 토큰</label>
+                    <input type="text" id="sheet-api-token" value="${esc(settings.apiToken)}" class="w-full text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 font-mono" required>
                   </div>
                   <div>
-                    <label class="block text-xs font-bold text-slate-700 mb-1.5">연동할 시트 탭 이름</label>
+                    <label class="block text-xs font-bold text-slate-700 mb-1.5">연동 월 모드 (기본: 자동동기화)</label>
                     <div class="flex gap-2">
                       <select id="sheet-tabname" class="flex-grow text-xs px-3.5 py-2.5 rounded-xl border border-slate-200 focus:outline-none focus:border-teal-500 bg-white" required>
-                        <option value="${esc(settings.activeTabName)}" selected>${esc(settings.activeTabName || '시트 선택')}</option>
+                        <option value="AUTO" ${settings.activeTabName === 'AUTO' ? 'selected' : ''}>✨ 자동 동기화 (매월 자동 전환 · 모든 월 실시간 반영)</option>
+                        ${settings.activeTabName && settings.activeTabName !== 'AUTO' ? `<option value="${esc(settings.activeTabName)}" selected>${esc(settings.activeTabName)}</option>` : ''}
                       </select>
                       <button type="button" id="load-tabs-btn" class="bg-indigo-50 border border-indigo-200 hover:bg-indigo-100 text-indigo-700 text-xs font-bold px-4 py-2.5 rounded-xl transition-all flex-shrink-0">
-                        탭 목록 불러오기
+                        탭 불러오기
                       </button>
                     </div>
-                    <p class="text-[10px] text-slate-400 mt-1">먼저 탭 목록을 불러오신 뒤 연동할 탭(달)을 선택해 주세요.</p>
+                    <p class="text-[10px] text-slate-400 mt-1"><b>자동 동기화(AUTO)</b>로 두면 매월 탭을 바꿀 필요 없이 당월·다음달·수정된 모든 월 탭이 자동 반영됩니다.</p>
                   </div>
                 </div>
 
-                <div class="flex justify-between items-center pt-2 border-t border-slate-100 mt-4 gap-4">
-                  <button type="button" id="sync-sheet-to-web-btn" class="bg-amber-500 hover:bg-amber-600 disabled:bg-amber-300 text-white text-xs font-bold py-2.5 px-5 rounded-xl transition-all shadow-md shadow-amber-100 flex items-center gap-1.5">
-                    <i data-lucide="refresh-cw" class="w-4 h-4"></i> 시트 ➡️ 웹 전체 동기화 실행
-                  </button>
+                <!-- 바탕색 ↔ 관리 부서 매핑 -->
+                <div class="pt-3 border-t border-slate-100">
+                  <div class="flex items-center justify-between mb-2">
+                    <div>
+                      <h3 class="text-xs font-bold text-slate-800">바탕색별 관리 부서 매핑 (특정 부서 관리 실)</h3>
+                      <p class="text-[10px] text-slate-400">스프레드시트 셀 배경색으로 관리 부서를 자동 인식합니다. 텍스트가 비어 있어도 배경색이 있으면 부서 관리 실로 표시됩니다.</p>
+                    </div>
+                    <button type="button" id="add-color-map-btn" class="text-[11px] font-bold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1.5 rounded-lg">+ 색상 추가</button>
+                  </div>
+                  <div id="color-map-list" class="grid grid-cols-1 md:grid-cols-2 gap-2 max-h-60 overflow-y-auto pr-1">
+                    ${renderColorMapRows(settings.colorMap)}
+                  </div>
+                </div>
+
+                <!-- 동기화 옵션 -->
+                <div class="pt-3 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs text-slate-700">
+                  <label class="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input type="checkbox" id="opt-sync-common" checked class="accent-teal-600">
+                    <span><b>월~금 공통 일정</b> → 고정일정(<code>fixed_schedules</code>) 반영</span>
+                  </label>
+                  <label class="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input type="checkbox" id="opt-sync-dated" checked class="accent-teal-600">
+                    <span><b>날짜 지정 예약</b> → 해당 주차(<code>reservations</code>) 반영</span>
+                  </label>
+                  <label class="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input type="checkbox" id="opt-sync-dept" checked class="accent-teal-600">
+                    <span><b>바탕색 부서 관리 실</b>(빈 셀 포함) 반영</span>
+                  </label>
+                  <label class="flex items-center gap-2 bg-slate-50 px-3 py-2 rounded-xl border border-slate-200 cursor-pointer">
+                    <input type="checkbox" id="opt-sync-weekend" checked class="accent-teal-600">
+                    <span><b>토/일 정기 일정</b>도 고정일정으로 함께 반영</span>
+                  </label>
+                </div>
+
+                <div class="flex flex-wrap justify-between items-center pt-3 border-t border-slate-100 gap-3">
+                  <div class="flex flex-wrap gap-2">
+                    <button type="button" id="preview-sheet-btn" class="bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold py-2.5 px-4 rounded-xl transition-all flex items-center gap-1.5">
+                      <i data-lucide="eye" class="w-4 h-4"></i> 시트 분석 미리보기
+                    </button>
+                    <button type="button" id="sync-sheet-to-web-btn" class="bg-amber-500 hover:bg-amber-600 disabled:bg-amber-300 text-white text-xs font-bold py-2.5 px-5 rounded-xl transition-all shadow-md shadow-amber-100 flex items-center gap-1.5">
+                      <i data-lucide="refresh-cw" class="w-4 h-4"></i> 현재/선택 월 동기화
+                    </button>
+                    <button type="button" id="sync-all-months-btn" class="bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white text-xs font-bold py-2.5 px-5 rounded-xl transition-all shadow-md shadow-indigo-100 flex items-center gap-1.5">
+                      <i data-lucide="layers" class="w-4 h-4"></i> 이전 월 포함 전체 자동 동기화
+                    </button>
+                  </div>
                   <button type="submit" id="save-sheets-btn" class="bg-teal-500 hover:bg-teal-600 text-white text-xs font-bold py-2.5 px-6 rounded-xl transition-all shadow-md shadow-teal-100 flex items-center gap-1.5 flex-shrink-0">
                     <i data-lucide="save" class="w-4 h-4"></i> 설정 저장
                   </button>
@@ -1679,199 +1791,1202 @@
               </form>
             </div>
 
+            <!-- 분석 미리보기 카드 -->
+            <div id="sheet-preview-box" class="hidden bg-white rounded-2xl p-6 border border-slate-200 shadow-sm space-y-4"></div>
+
             <!-- 설정 가이드 카드 -->
-            <div class="bg-slate-900 text-slate-100 rounded-2xl p-6 border border-slate-800 shadow-xl space-y-4">
+            <div class="bg-slate-900 text-slate-100 rounded-2xl p-6 border border-slate-800 shadow-xl space-y-3">
               <h3 class="text-sm font-bold text-teal-400 flex items-center gap-2">
-                <i data-lucide="book-open" class="w-4 h-4"></i> 연동 방법 가이드 및 코드 복사
+                <i data-lucide="book-open" class="w-4 h-4"></i> Apps Script v3 적용 가이드
               </h3>
-              <p class="text-[11px] text-slate-300 leading-relaxed">
-                구글 스프레드시트와 실시간 연동을 시작하려면 스프레드시트에 연동 스크립트를 탑재해야 합니다.
-              </p>
-              
-              <div class="space-y-2.5 text-[11px] text-slate-300">
-                <div class="flex gap-2">
-                  <span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 1</span>
-                  <span>연동할 구글 스프레드시트의 상단 메뉴에서 <b>[확장 프로그램] -> [Apps Script]</b>를 선택합니다.</span>
-                </div>
-                <div class="flex gap-2">
-                  <span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 2</span>
-                  <span>서버 프로젝트 내에 생성된 <a href="google-apps-script.js" target="_blank" class="text-teal-400 underline font-bold">google-apps-script.js</a> 파일의 소스코드를 전체 복사하여 Apps Script 에디터에 붙여넣습니다.</span>
-                </div>
-                <div class="flex gap-2">
-                  <span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 3</span>
-                  <span>코드 상단의 <code>PROJECT_ID</code> 와 <code>SECRET_API_TOKEN</code> 값을 위 설정 폼의 정보와 일치하게 기입합니다.</span>
-                </div>
-                <div class="flex gap-2">
-                  <span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 4</span>
-                  <span>Apps Script <b>프로젝트 설정</b>에서 <b>appsscript.json 매니페스트 파일 표시</b>를 켜고, <code>oauthScopes</code>에 <code>https://www.googleapis.com/auth/datastore</code>, <code>https://www.googleapis.com/auth/spreadsheets.currentonly</code>, <code>https://www.googleapis.com/auth/script.external_request</code>를 포함합니다.</span>
-                </div>
-                <div class="flex gap-2">
-                  <span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 5</span>
-                  <span>상단 <b>[배포] -> [새 배포]</b>에서 <b>유형: 웹 앱</b>을 지정하고, 액세스 권한을 <b>[모든 사용자]</b>로 배포하여 URL을 획득하고 등록합니다.</span>
-                </div>
-                <div class="flex gap-2">
-                  <span class="bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">Step 6</span>
-                  <span class="text-amber-300 font-semibold">⚠️ 필수: 단순 <code>onEdit</code> 스크립트는 보안상 외부 통신이 차단됩니다. 반드시 Apps Script 왼쪽 메뉴의 ⏰ [트리거] 탭 -> [새 트리거 추가] -> 실행할 함수: <b>onEdit</b> / 이벤트 소스: <b>스프레드시트</b> / 이벤트 유형: <b>수정 시</b>로 하는 [설치형 트리거]를 수동 등록해야 시트 수정사항이 실시간으로 예약페이지에 반영됩니다!</span>
-                </div>
+              <div class="space-y-2 text-[11px] text-slate-300">
+                <div class="flex gap-2"><span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">1</span><span>연동할 스프레드시트에서 <b>[확장 프로그램] → [Apps Script]</b> 진입 후 <a href="google-apps-script.js" target="_blank" class="text-teal-400 underline font-bold">google-apps-script.js</a> 전체를 붙여넣습니다.</span></div>
+                <div class="flex gap-2"><span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">2</span><span>상단의 <code>DEFAULT_SUPABASE_ANON_KEY</code>(또는 스크립트 속성 <code>SUPABASE_ANON_KEY</code>)에 프로젝트 <code>env.js</code>의 anon 키를 입력합니다.</span></div>
+                <div class="flex gap-2"><span class="bg-teal-500/20 text-teal-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">3</span><span><b>[배포] → [새 배포] → 웹 앱</b>(실행: 나 / 액세스: 모든 사용자)으로 배포하고 생성된 URL을 위 입력란에 저장합니다.</span></div>
+                <div class="flex gap-2"><span class="bg-amber-500/20 text-amber-300 px-1.5 py-0.5 rounded text-[10px] font-bold h-fit">4</span><span class="text-amber-300 font-semibold">자동동기화 트리거 1회 설치: Apps Script 상단 함수 선택에서 <b>setupAutoSyncTriggers</b>를 골라 <b>[실행]</b>을 딱 1번만 누르세요! 수정 실시간 반영 + 서식 반영 + 매시간 자동 월 전환 동기화가 모두 자동 등록됩니다.</span></div>
               </div>
             </div>
           </div>
         `;
-        
+
         lucide.createIcons();
-        
-        // 탭 목록 불러오기 버튼 이벤트 바인딩
+
+        // 색상 행 추가/삭제
+        document.getElementById('color-map-list')?.addEventListener('click', e => {
+          if (e.target.closest('.cm-del')) e.target.closest('.color-map-row')?.remove();
+        });
+        document.getElementById('add-color-map-btn')?.addEventListener('click', () => {
+          const list = document.getElementById('color-map-list');
+          const div = document.createElement('div');
+          div.className = 'color-map-row flex items-center gap-2 bg-slate-50 border border-slate-200 rounded-xl px-2.5 py-1.5';
+          div.innerHTML = `
+            <span class="w-5 h-5 rounded-md border border-slate-300 shrink-0" style="background:#e2e8f0"></span>
+            <input type="text" class="cm-hex w-20 text-[11px] font-mono px-1.5 py-1 rounded border border-slate-200 bg-white" value="#e2e8f0" />
+            <input type="text" class="cm-dept flex-1 text-xs px-2 py-1 rounded border border-slate-200 bg-white" placeholder="관리 부서명" />
+            <input type="text" class="cm-mgr w-24 text-xs px-2 py-1 rounded border border-slate-200 bg-white" placeholder="담당자" />
+            <button type="button" class="cm-del text-slate-400 hover:text-red-500 p-1" title="삭제">✕</button>`;
+          list.appendChild(div);
+        });
+
+        // 탭 목록 불러오기
         document.getElementById('load-tabs-btn')?.addEventListener('click', async () => {
           const btn = document.getElementById('load-tabs-btn');
           const gasUrl = document.getElementById('sheet-gas-url').value.trim();
           if (!gasUrl) { showToast('먼저 Apps Script 웹 앱 URL을 입력해 주세요.', 'error'); return; }
-          
           btn.disabled = true; btn.textContent = '불러오는 중...';
           try {
             const response = await fetch(`${gasUrl}?action=getTabs`);
             const data = await response.json();
             if (data.tabs && data.tabs.length > 0) {
               const sel = document.getElementById('sheet-tabname');
-              const currentVal = sel.value;
-              sel.innerHTML = data.tabs.map(t => `<option value="${esc(t)}" ${t === currentVal ? 'selected' : ''}>${esc(t)}</option>`).join('');
-              showToast('스프레드시트에서 탭 목록을 성공적으로 가져왔습니다.', 'success');
+              const currentVal = sel.value || 'AUTO';
+              const list = (data.monthTabs && data.monthTabs.length) ? data.monthTabs : data.tabs;
+              sel.innerHTML = `<option value="AUTO" ${currentVal === 'AUTO' ? 'selected' : ''}>✨ 자동 동기화 (매월 자동 전환 · 모든 월 실시간 반영)</option>` +
+                list.map(t => `<option value="${esc(t)}" ${t === currentVal ? 'selected' : ''}>${esc(t)}</option>`).join('');
+              if (data.spreadsheetId) document.getElementById('sheet-id').value = data.spreadsheetId;
+              showToast(`월별 탭 ${list.length}개를 불러왔습니다. (최신: ${data.latestMonthTab || list[0]})`, 'success');
             } else {
               throw new Error('가져온 탭 목록이 비어 있습니다.');
             }
-          } catch(err) {
+          } catch (err) {
             showToast('탭 목록 로드 실패: ' + koErr(err), 'error');
           } finally {
-            btn.disabled = false; btn.textContent = '탭 목록 불러오기';
+            btn.disabled = false; btn.textContent = '탭 불러오기';
           }
         });
-        
-        // 시트 -> 웹 전체 동기화 실행 이벤트 바인딩
+
+        // 시트 Fetch + 파싱 헬퍼 (raw 지원 시 클라이언트 sheet-parser 로 커스텀 색상맵 즉시 적용)
+        const fetchAndParseSheet = async (gasUrl, activeTabName) => {
+          const cmap = collectColorMap();
+          const resRaw = await fetch(`${gasUrl}?action=raw&activeTabName=${encodeURIComponent(activeTabName)}`);
+          const raw = await resRaw.json();
+          if (raw.error) throw new Error(raw.error);
+          if (Array.isArray(raw.values)) {
+            return parseSheetMatrix({
+              sheetName: raw.sheetName || activeTabName,
+              values: raw.values,
+              backgrounds: raw.backgrounds || [],
+              fontLines: raw.fontLines || [],
+              colorMap: cmap,
+            });
+          }
+          if (Array.isArray(raw.commonSchedules)) return raw;
+          throw new Error('Apps Script v3 형식이 아닙니다. google-apps-script.js 를 최신 버전으로 재배포해 주세요.');
+        };
+
+        const renderPreview = (parsed) => {
+          const box = document.getElementById('sheet-preview-box');
+          box.classList.remove('hidden');
+          const datedPreview = parsed.datedReservations.slice(0, 30).map(d => `
+            <tr class="border-b border-slate-100">
+              <td class="py-1.5 px-2 font-mono text-[11px] text-teal-700">${esc(d.dateIso)} (${esc(d.weekId)})</td>
+              <td class="py-1.5 px-2 text-[11px]">${esc(d.hour)} · ${esc(d.room)}</td>
+              <td class="py-1.5 px-2 font-semibold text-slate-800">${esc(d.teamName)}</td>
+              <td class="py-1.5 px-2 text-indigo-700 font-semibold">${esc(d.teacherName || '-')}</td>
+              <td class="py-1.5 px-2"><span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-200" style="background:${esc(d.sheetColor || '#f8fafc')}">${esc(d.sheetOwner || '-')}</span></td>
+            </tr>`).join('');
+          const commonPreview = parsed.commonSchedules.slice(0, 20).map(c => `
+            <tr class="border-b border-slate-100">
+              <td class="py-1.5 px-2 font-bold text-slate-600">${esc(c.dayId.toUpperCase())} ${esc(c.startHour)}~${esc(c.endHour)}</td>
+              <td class="py-1.5 px-2">${esc(c.room)}</td>
+              <td class="py-1.5 px-2 font-semibold text-slate-800">${esc(c.teamName)}</td>
+              <td class="py-1.5 px-2 text-indigo-700 font-semibold">${esc(c.teacherName || '-')}</td>
+              <td class="py-1.5 px-2"><span class="inline-flex items-center gap-1 text-[10px] px-1.5 py-0.5 rounded border border-slate-200" style="background:${esc(c.sheetColor || '#f8fafc')}">${esc(c.sheetOwner || '-')}</span></td>
+            </tr>`).join('');
+          box.innerHTML = `
+            <div class="flex items-center justify-between">
+              <h3 class="text-sm font-bold text-slate-900">📊 '${esc(parsed.sheetName)}' 분석 결과 미리보기</h3>
+              <span class="text-[11px] text-slate-400">감지된 바탕색 ${parsed.colorSummary.length}종</span>
+            </div>
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+              <div class="bg-teal-50 border border-teal-200 rounded-xl p-3"><div class="text-lg font-black text-teal-700">${parsed.commonSchedules.length}</div><div class="text-[11px] text-teal-600 font-semibold">월~금 공통 고정일정</div></div>
+              <div class="bg-indigo-50 border border-indigo-200 rounded-xl p-3"><div class="text-lg font-black text-indigo-700">${parsed.datedReservations.length}</div><div class="text-[11px] text-indigo-600 font-semibold">날짜 지정 예약(슬롯)</div></div>
+              <div class="bg-amber-50 border border-amber-200 rounded-xl p-3"><div class="text-lg font-black text-amber-700">${parsed.deptManagedSlots.length}</div><div class="text-[11px] text-amber-600 font-semibold">바탕색 부서 관리 실</div></div>
+              <div class="bg-slate-50 border border-slate-200 rounded-xl p-3"><div class="text-lg font-black text-slate-700">${parsed.weekendRegular.length}</div><div class="text-[11px] text-slate-500 font-semibold">토/일 정기 일정</div></div>
+            </div>
+            <div>
+              <h4 class="text-xs font-bold text-slate-700 mb-1.5">날짜 지정 예약 (담당 선생님 추출 결과 · 최대 30건 표시)</h4>
+              <div class="overflow-x-auto max-h-56 border border-slate-200 rounded-xl">
+                <table class="w-full text-xs text-left"><thead class="bg-slate-50 sticky top-0"><tr><th class="p-2">날짜/주차</th><th class="p-2">시간/실</th><th class="p-2">예약 내용</th><th class="p-2">담당 선생님</th><th class="p-2">관리 부서(바탕색)</th></tr></thead><tbody>${datedPreview || '<tr><td colspan="5" class="p-4 text-center text-slate-400">없음</td></tr>'}</tbody></table>
+              </div>
+            </div>
+            <div>
+              <h4 class="text-xs font-bold text-slate-700 mb-1.5">월~금 공통 고정일정 (최대 20건 미리보기)</h4>
+              <div class="overflow-x-auto max-h-56 border border-slate-200 rounded-xl">
+                <table class="w-full text-xs text-left"><thead class="bg-slate-50 sticky top-0"><tr><th class="p-2">요일/시간</th><th class="p-2">실</th><th class="p-2">프로그램명</th><th class="p-2">담당 선생님</th><th class="p-2">관리 부서(바탕색)</th></tr></thead><tbody>${commonPreview || '<tr><td colspan="5" class="p-4 text-center text-slate-400">없음</td></tr>'}</tbody></table>
+              </div>
+            </div>`;
+        };
+
+        // 시트 분석 미리보기
+        document.getElementById('preview-sheet-btn')?.addEventListener('click', async () => {
+          const btn = document.getElementById('preview-sheet-btn');
+          const gasUrl = document.getElementById('sheet-gas-url').value.trim();
+          const activeTabName = document.getElementById('sheet-tabname').value;
+          if (!gasUrl || !activeTabName || activeTabName === '시트 선택') {
+            showToast('Apps Script URL과 시트 탭을 먼저 선택해 주세요.', 'error'); return;
+          }
+          btn.disabled = true; btn.textContent = '분석 중...';
+          try {
+            _lastParsed = await fetchAndParseSheet(gasUrl, activeTabName);
+            renderPreview(_lastParsed);
+            showToast('시트 분석이 완료되었습니다. 아래 미리보기를 확인하세요.', 'success');
+          } catch (err) {
+            showToast('시트 분석 실패: ' + koErr(err), 'error');
+          } finally {
+            btn.disabled = false; btn.innerHTML = `<i data-lucide="eye" class="w-4 h-4"></i> 시트 분석 미리보기`; lucide.createIcons();
+          }
+        });
+
+        // 시트 -> Supabase 전체 동기화 실행
         document.getElementById('sync-sheet-to-web-btn')?.addEventListener('click', async () => {
           const btn = document.getElementById('sync-sheet-to-web-btn');
           const gasUrl = document.getElementById('sheet-gas-url').value.trim();
           const activeTabName = document.getElementById('sheet-tabname').value;
-          
           if (!gasUrl) { showToast('먼저 Apps Script 웹 앱 URL을 입력해 주세요.', 'error'); return; }
           if (!activeTabName || activeTabName === '시트 선택') { showToast('동기화할 시트 탭 이름을 선택해 주세요.', 'error'); return; }
-          
-          if (!await showConfirm(`'${activeTabName}' 탭 데이터로 웹 예약을 덮어씁니다.\n웹에만 등록된 예약 데이터는 삭제됩니다.`, { title: '⚠️ 시트 데이터 덮어쓰기', okText: '덮어쓰기', danger: true })) {
+
+          const syncCommon = document.getElementById('opt-sync-common')?.checked;
+          const syncDated = document.getElementById('opt-sync-dated')?.checked;
+          const syncDept = document.getElementById('opt-sync-dept')?.checked;
+          const syncWeekend = document.getElementById('opt-sync-weekend')?.checked;
+
+          if (!await showConfirm(`'${activeTabName}' 탭 데이터를 Supabase 예약시스템에 반영합니다.\n- 시트 출처 공통 고정일정만 갱신(수동 고정일정 보존)\n- 날짜 지정 예약은 해당 주차/요일에 업서트`, { title: '🔄 시트 → Supabase 동기화', okText: '동기화 실행', danger: false })) {
             return;
           }
-          
+
           btn.disabled = true;
           const origContent = btn.innerHTML;
           btn.innerHTML = `<div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin mr-1.5"></div>동기화 진행 중...`;
-          
+
           try {
-            showToast('구글 시트에서 전체 예약을 가져오고 있습니다...', 'info');
-            const response = await fetch(`${gasUrl}?activeTabName=${encodeURIComponent(activeTabName)}`);
-            const data = await response.json();
-            
-            if (data.error) {
-              throw new Error(data.error);
-            }
-            
-            if (!data.reservations || !Array.isArray(data.reservations)) {
-              throw new Error('시트 예약 목록을 가져올 수 없거나 형식이 올바르지 않습니다.');
-            }
-            
-            showToast('웹 예약 데이터 일괄 업데이트 중...', 'info');
-            
-            const currentWeekId = getWeekId(new Date());
-            const daysToSync = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-            
-            // 1. 기존 예약을 요일별로 삭제
-            for (const dId of daysToSync) {
-              const colRef = collection(db, `reservations/${currentWeekId}/${dId}`);
-              const snap = await getDocs(colRef);
-              const batch = writeBatch(db);
-              snap.forEach(docSnap => {
-                batch.delete(docSnap.ref);
-              });
-              await batch.commit();
-            }
-            
-            // 2. Apps Script에서 가져온 새 예약을 요일별로 분류 후 추가
-            const reservationsByDay = { mon: [], tue: [], wed: [], thu: [], fri: [], sat: [], sun: [] };
-            data.reservations.forEach(r => {
-              const matchedDay = DAYS.find(d => d.label === r.day);
-              if (matchedDay) {
-                reservationsByDay[matchedDay.id].push(r);
+            const parsed = _lastParsed && _lastParsed.sheetName === activeTabName
+              ? _lastParsed
+              : await fetchAndParseSheet(gasUrl, activeTabName);
+            _lastParsed = parsed;
+            renderPreview(parsed);
+
+            let fixedCount = 0;
+            let datedCount = 0;
+
+            // 1) 공통 고정일정 (fixed_schedules) — 기존 sheet-common-* 만 교체해 수동 등록 고정일정은 보존
+            if (syncCommon || syncDept || syncWeekend) {
+              await supabase.from('fixed_schedules').delete().like('id', 'sheet-common-%');
+              const combined = [
+                ...(syncCommon ? parsed.commonSchedules : []),
+                ...(syncWeekend ? parsed.weekendRegular : []),
+                ...(syncDept ? parsed.deptManagedSlots : []),
+              ];
+              const fixedRows = combined.map(f => ({
+                id: `sheet-common-${f.dayId}-${f.room}-${f.startHour}-${f.endHour}`.replace(/\//g, '_'),
+                day: f.dayId,
+                team_id: f.teamId || 'external',
+                team_name: f.teamName,
+                room: f.room,
+                start_hour: f.startHour,
+                end_hour: f.endHour,
+                data: {
+                  note: f.note || '',
+                  createdBy: `구글 시트(${parsed.sheetName})`,
+                  leaderName: f.teacherName || '',
+                  userName: f.teacherName || '',
+                  sheetColor: f.sheetColor || '',
+                  sheetOwner: f.sheetOwner || '',
+                  department: f.department || '',
+                  strikethrough: !!f.strikethrough,
+                  isDeptBlock: !!f.isDeptBlock,
+                  source: 'google_sheets',
+                  teamKey: f.teamId === 'external' ? `sheet:${f.teamName}` : f.teamId,
+                },
+              }));
+              for (let i = 0; i < fixedRows.length; i += 100) {
+                const { error } = await supabase.from('fixed_schedules').upsert(fixedRows.slice(i, i + 100), { onConflict: 'id' });
+                if (error) throw error;
               }
-            });
-            
-            for (const dId of daysToSync) {
-              const batch = writeBatch(db);
-              const list = reservationsByDay[dId];
-              list.forEach(r => {
-                const cleanTime = normalizeSheetTime(r.time);
-                const roomName = normalizeSheetRoom(r.room);
-                if (!HOURS.includes(cleanTime) || !ALL_ROOMS.includes(roomName)) return;
-                const key = `${cleanTime}-${roomName}`.replace(/\//g, '_');
-                const docRef = doc(db, `reservations/${currentWeekId}/${dId}`, key);
-                
-                const matchedTeam = TEAMS.find(t => t.name === r.teamName);
-                const teamId = matchedTeam ? matchedTeam.id : 'external';
-                
-                batch.set(docRef, {
-                  teamId: teamId,
-                  teamName: r.teamName,
-                  userName: r.userName || '외부예약',
-                  room: roomName,
-                  hour: cleanTime,
-                  note: r.note || '',
-                  sheetColor: r.sheetColor || '',
-                  sheetOwner: r.sheetOwner || '',
-                  strikethrough: r.strikethrough || false,
-                  apiToken: 'youthnaroo_secret_token_2026',
-                  updatedAt: serverTimestamp()
-                });
+              // 월별 스냅샷도 app_settings['sheet_month_YYYY-MM'] 에 저장
+              const mKey = `${parsed.baseYear}-${String(parsed.baseMonth).padStart(2, '0')}`;
+              const monthSchedules = combined.map(f => ({
+                id: `sheet-${mKey}-${f.dayId}-${f.room}-${f.startHour}-${f.endHour}`.replace(/\//g, '_'),
+                day: f.dayId, teamId: f.teamId || 'external', teamName: f.teamName,
+                teamKey: f.teamId === 'external' ? `sheet:${f.teamName}` : f.teamId,
+                room: f.room, startHour: f.startHour, endHour: f.endHour,
+                note: f.note || '', createdBy: `구글 시트(${parsed.sheetName})`,
+                leaderName: f.teacherName || '', userName: f.teacherName || '',
+                sheetColor: f.sheetColor || '', sheetOwner: f.sheetOwner || '',
+                department: f.department || '', strikethrough: !!f.strikethrough,
+                isDeptBlock: !!f.isDeptBlock, source: 'google_sheets',
+              }));
+              await supabase.from('app_settings').upsert({
+                key: `sheet_month_${mKey}`,
+                value: { sheetName: parsed.sheetName, monthKey: mKey, schedules: monthSchedules, updatedAt: new Date().toISOString() },
+                updated_at: new Date().toISOString(),
+                updated_by: currentUser?.displayName || 'google_sheets',
               });
-              await batch.commit();
+              fixedCount = fixedRows.length;
             }
-            
-            showToast('전체 동기화가 성공적으로 완료되었습니다!', 'success');
+
+            // 2) 날짜 지정 예약 (reservations) — 각 날짜의 정확한 week_id / day_id 에 업서트
+            if (syncDated && parsed.datedReservations.length) {
+              const dedup = new Map();
+              for (const d of parsed.datedReservations) {
+                const slotId = `${d.weekId}|${d.dayId}|${d.key}`;
+                if (!dedup.has(slotId)) {
+                  dedup.set(slotId, {
+                    key: d.key,
+                    week_id: d.weekId,
+                    day_id: d.dayId,
+                    team_id: d.teamId || 'external',
+                    team_name: d.teamName,
+                    team_key: d.teamId === 'external' ? `sheet:${d.teamName}` : d.teamId,
+                    user_id: 'google_sheets',
+                    user_name: d.teacherName || d.department || '구글 시트',
+                    leader_name: d.teacherName || '',
+                    applicant_name: d.sheetOwner || `구글 시트(${parsed.sheetName})`,
+                    room: d.room,
+                    hour: d.hour,
+                    status: 'approved',
+                    is_fixed: false,
+                    note: d.note || '',
+                    lesson_name: d.teamName,
+                    memo: '',
+                    sheet_color: d.sheetColor || '',
+                    sheet_owner: d.sheetOwner || '',
+                    department: d.department || '',
+                    dept_mode: 'team',
+                    updated_by: currentUser?.displayName || 'google_sheets',
+                  });
+                }
+              }
+              const resRows = Array.from(dedup.values());
+              for (let i = 0; i < resRows.length; i += 100) {
+                const { error } = await supabase.from('reservations').upsert(resRows.slice(i, i + 100), { onConflict: 'week_id,day_id,key' });
+                if (error) throw error;
+              }
+              datedCount = resRows.length;
+            }
+
+            showToast(`동기화 완료! 공통 고정일정 ${fixedCount}건 · 날짜 예약 ${datedCount}건 반영`, 'success');
           } catch (err) {
             console.error('Sync Error:', err);
             showToast('동기화 실패: ' + koErr(err), 'error');
           } finally {
             btn.disabled = false;
             btn.innerHTML = origContent;
+            lucide.createIcons();
           }
         });
 
-        // 폼 제출 이벤트 바인딩
+        // 이전 월 포함 전체 자동 동기화 (Apps Script ?action=syncAllMonths)
+        document.getElementById('sync-all-months-btn')?.addEventListener('click', async () => {
+          const btn = document.getElementById('sync-all-months-btn');
+          const gasUrl = document.getElementById('sheet-gas-url').value.trim();
+          if (!gasUrl) { showToast('먼저 Apps Script 웹 앱 URL을 입력해 주세요.', 'error'); return; }
+          if (!await showConfirm('스프레드시트의 이전 월(2025년 1월 ~ 최신 월)을 한 번에 모두 Supabase에 자동 동기화합니다.\n웹에서 직접 등록한 사용자 예약은 보존됩니다.', { title: '📚 이전 월 포함 전체 자동 동기화', okText: '전체 동기화', danger: false })) {
+            return;
+          }
+          btn.disabled = true;
+          const orig = btn.innerHTML;
+          btn.innerHTML = `<div class="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin mr-1.5"></div>전체 월 동기화 중...`;
+          try {
+            const resp = await fetch(`${gasUrl}?action=syncAllMonths&minYear=2025`);
+            const data = await resp.json();
+            if (data.error) throw new Error(data.error);
+            showToast(`전체 ${data.count || 0}개월 자동 동기화가 완료되었습니다!`, 'success');
+            await renderSheetsSettings();
+          } catch (err) {
+            showToast('전체 월 동기화 실패: ' + koErr(err), 'error');
+          } finally {
+            btn.disabled = false;
+            btn.innerHTML = orig;
+            lucide.createIcons();
+          }
+        });
+
+        // 설정 저장 (Supabase app_settings + Firestore 동시 저장)
         document.getElementById('sheets-settings-form')?.addEventListener('submit', async e => {
           e.preventDefault();
           const btn = document.getElementById('save-sheets-btn');
           btn.disabled = true; btn.textContent = '저장 중...';
-          
-          const spreadsheetId = document.getElementById('sheet-id').value.trim();
-          const activeTabName = document.getElementById('sheet-tabname').value;
-          const gasWebAppUrl = document.getElementById('sheet-gas-url').value.trim();
-          const apiToken = document.getElementById('sheet-api-token').value.trim();
-          
+
+          const payload = {
+            spreadsheetId: document.getElementById('sheet-id').value.trim(),
+            activeTabName: document.getElementById('sheet-tabname').value,
+            gasWebAppUrl: document.getElementById('sheet-gas-url').value.trim(),
+            apiToken: document.getElementById('sheet-api-token').value.trim(),
+            colorMap: collectColorMap(),
+          };
+
           try {
-            await setDoc(docRef, {
-              spreadsheetId,
-              activeTabName,
-              gasWebAppUrl,
-              apiToken,
-              updatedAt: serverTimestamp(),
-              updatedBy: currentUser.displayName || currentUser.username
+            const { error: sbErr } = await supabase.from('app_settings').upsert({
+              key: 'google_sheets_config',
+              value: payload,
+              updated_at: new Date().toISOString(),
+              updated_by: currentUser.displayName || currentUser.username,
             });
-            showToast('구글 시트 연동 설정이 성공적으로 저장되었습니다.', 'success');
+            if (sbErr) console.warn('Supabase app_settings 저장 실패:', sbErr.message);
+            try {
+              await setDoc(docRef, {
+                ...payload,
+                updatedAt: serverTimestamp(),
+                updatedBy: currentUser.displayName || currentUser.username,
+              });
+            } catch {}
+            showToast('구글 시트 연동 설정이 저장되었습니다.', 'success');
             await renderSheetsSettings();
-          } catch(err) {
+          } catch (err) {
             showToast('설정 저장 실패: ' + koErr(err), 'error');
           } finally {
             btn.disabled = false; btn.innerHTML = `<i data-lucide="save" class="w-4 h-4"></i> 설정 저장`;
             lucide.createIcons();
           }
         });
-        
       } catch (err) {
         panel.innerHTML = `<div class="text-center py-16 text-red-500">에러 발생: ${err.message}</div>`;
+      }
+    }
+
+    // ========== RENDER: 홈페이지 연동 (웹메이커 4개 메뉴 양방향 관리) ==========
+    let _wmSubTab = 'reservations';
+    let _wmResFilter = 'all';
+    let _wmHtFilter = 'all';
+    let _wmEditingCrewId = '';
+
+    async function callWebmakerGas(payload) {
+      const sbCfg = await dbGet('app_settings', { key: 'google_sheets_config' });
+      const gasUrl = sbCfg?.value?.gasWebAppUrl || window.ENV?.GAS_WEB_APP_URL || '';
+      const apiToken = sbCfg?.value?.apiToken || window.ENV?.GAS_API_TOKEN || '';
+      if (!gasUrl) throw new Error('먼저 [구글 시트 연동] 탭에서 Apps Script 웹 앱 URL을 설정해주세요.');
+      const res = await fetch(gasUrl, {
+        method: 'POST',
+        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+        body: JSON.stringify({ apiToken, ...payload }),
+      });
+      const text = await res.text();
+      let data;
+      try { data = JSON.parse(text); } catch { throw new Error('Apps Script 응답 오류: ' + text.slice(0, 120)); }
+      if (data.status === 'error' || data.error) throw new Error(data.message || data.error || '처리 실패');
+      return data;
+    }
+
+    async function renderWebmakerPanel() {
+      const panel = document.getElementById('panel-webmaker');
+      panel.innerHTML = `<div class="text-center py-16 text-slate-400">홈페이지 연동 현황을 불러오는 중...</div>`;
+      const WM_CATS = ['다힘전용(소리나루)', '다힘전용(콤마스튜디오)', '다힘전용(건강나루)', '다힘전용', '기타'];
+      const WM_TIMES = ['10:00~11:00','11:00~12:00','12:00~13:00','13:00~14:00','14:00~15:00','15:00~16:00','16:00~17:00','17:00~18:00','18:00~19:00','19:00~20:00'];
+
+      try {
+        const row = await dbGet('app_settings', { key: 'webmaker_sync_state' });
+        const st = row?.value || {};
+        const reservations = Array.isArray(st.reservations) ? st.reservations : [];
+        const crews = Array.isArray(st.crews) ? st.crews : [];
+        const holidays = Array.isArray(st.holidays) ? st.holidays : [];
+        const holidayTimes = Array.isArray(st.holidayTimes) ? st.holidayTimes : [];
+        const autoCount = holidayTimes.filter(h => h.isAuto).length;
+        const manualHtCount = holidayTimes.length - autoCount;
+        const pendingCount = reservations.filter(r => r.status === '신청대기').length;
+        const lastSyncLabel = st.lastSyncedAt ? new Date(st.lastSyncedAt).toLocaleString('ko-KR') : '아직 동기화 전';
+
+        const subTabBtn = (id, label, count) => {
+          const active = _wmSubTab === id;
+          return `<button type="button" data-wm-subtab="${id}" class="px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${active ? 'bg-indigo-600 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+            ${label} <span class="px-1.5 py-0.5 rounded-full text-[10px] ${active ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'}">${count}</span>
+          </button>`;
+        };
+
+        let subBody = '';
+        if (_wmSubTab === 'reservations') {
+          const filtered = reservations.filter(r => _wmResFilter === 'all' || r.status === _wmResFilter);
+          const statusBadge = s => {
+            if (s === '신청대기') return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-orange-100 text-orange-700">신청대기</span>`;
+            if (s === '신청완료') return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">신청완료</span>`;
+            return `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700">신청취소</span>`;
+          };
+          subBody = `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="p-4 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap gap-1.5">
+                  ${['all','신청대기','신청완료','신청취소'].map(f => `
+                    <button type="button" data-wm-res-filter="${f}" class="px-2.5 py-1 rounded-lg text-xs font-bold ${_wmResFilter === f ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${f === 'all' ? '전체' : f}</button>
+                  `).join('')}
+                </div>
+                <p class="text-[11px] text-slate-400">신청대기·완료 → 예약표 & 구글시트 자동반영 / 신청취소 → 활동로그 기록</p>
+              </div>
+              <div class="overflow-x-auto">
+                <table class="w-full text-xs">
+                  <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+                    <tr>
+                      <th class="px-3 py-2.5 text-left font-bold">#</th>
+                      <th class="px-3 py-2.5 text-left font-bold">구분(공간)</th>
+                      <th class="px-3 py-2.5 text-left font-bold">날짜 · 시간</th>
+                      <th class="px-3 py-2.5 text-left font-bold">동아리 · 예약자</th>
+                      <th class="px-3 py-2.5 text-left font-bold">인원 · 요청사항</th>
+                      <th class="px-3 py-2.5 text-left font-bold">상태</th>
+                      <th class="px-3 py-2.5 text-right font-bold">관리 (양방향)</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${filtered.length === 0 ? `<tr><td colspan="7" class="py-10 text-center text-slate-400">표시할 신청내역이 없습니다.</td></tr>` : filtered.map(r => `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="px-3 py-2.5 font-mono text-slate-400">${esc(r.id)}</td>
+                        <td class="px-3 py-2.5 font-bold text-slate-700">${esc(r.category)}<div class="text-[10px] font-normal text-teal-600">→ ${esc(r.room)}</div></td>
+                        <td class="px-3 py-2.5 whitespace-nowrap"><span class="font-bold text-slate-800">${esc(r.date)}</span><div class="text-[11px] text-slate-500">${esc(r.time)}</div></td>
+                        <td class="px-3 py-2.5"><span class="font-bold text-slate-800">${esc(r.crew || '-')}</span> · ${esc(r.name || '-')}<div class="text-[10px] text-slate-400 font-mono">${esc(r.phone || '')}</div></td>
+                        <td class="px-3 py-2.5 max-w-[220px]"><span class="font-semibold text-slate-600">${esc(r.people || '-')}명</span><div class="text-[11px] text-slate-500 truncate" title="${esc(r.note || '')}">${esc(r.note || '-')}</div></td>
+                        <td class="px-3 py-2.5">${statusBadge(r.status)}</td>
+                        <td class="px-3 py-2.5 text-right whitespace-nowrap space-x-1">
+                          ${r.status !== '신청완료' ? `<button type="button" data-wm-res-status="${esc(r.id)}" data-status="신청완료" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold text-[11px]">승인</button>` : ''}
+                          ${r.status !== '신청대기' ? `<button type="button" data-wm-res-status="${esc(r.id)}" data-status="신청대기" class="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 font-bold text-[11px]">대기</button>` : ''}
+                          ${r.status !== '신청취소' ? `<button type="button" data-wm-res-status="${esc(r.id)}" data-status="신청취소" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 font-bold text-[11px]">취소</button>` : ''}
+                          <button type="button" data-wm-res-del="${esc(r.id)}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-red-100 text-slate-500 hover:text-red-600 font-bold text-[11px]">삭제</button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        } else if (_wmSubTab === 'crews') {
+          const editing = crews.find(c => c.id === _wmEditingCrewId) || null;
+          subBody = `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <form id="wm-crew-form" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 h-fit">
+                <h3 class="text-sm font-bold text-slate-800">${editing ? `동아리 수정 (#${esc(editing.id)})` : '동아리 추가 (홈페이지 연동)'}</h3>
+                <input type="hidden" id="wm-crew-id" value="${esc(editing?.id || '')}">
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">동아리명</label>
+                  <input id="wm-crew-title" type="text" required value="${esc(editing?.title || '')}" placeholder="예: 레브" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-400">
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">노출 순번</label>
+                    <input id="wm-crew-sort" type="number" value="${esc(editing?.sort ?? 0)}" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">사용여부</label>
+                    <select id="wm-crew-status" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white">
+                      <option value="y" ${(editing?.status || 'y') === 'y' ? 'selected' : ''}>사용</option>
+                      <option value="n" ${editing?.status === 'n' ? 'selected' : ''}>미사용</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="flex gap-2 pt-1">
+                  <button type="submit" class="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold">${editing ? '수정 저장' : '홈페이지에 등록'}</button>
+                  ${editing ? `<button type="button" id="wm-crew-cancel-edit" class="px-3 py-2.5 rounded-xl bg-slate-100 text-slate-600 text-xs font-bold">취소</button>` : ''}
+                </div>
+              </form>
+              <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <table class="w-full text-xs">
+                  <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+                    <tr>
+                      <th class="px-4 py-2.5 text-left font-bold">#</th>
+                      <th class="px-4 py-2.5 text-left font-bold">동아리명</th>
+                      <th class="px-4 py-2.5 text-left font-bold">순번</th>
+                      <th class="px-4 py-2.5 text-left font-bold">사용여부</th>
+                      <th class="px-4 py-2.5 text-left font-bold">등록일</th>
+                      <th class="px-4 py-2.5 text-right font-bold">관리</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${crews.length === 0 ? `<tr><td colspan="6" class="py-10 text-center text-slate-400">등록된 동아리가 없습니다.</td></tr>` : crews.map(c => `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="px-4 py-2.5 font-mono text-slate-400">${esc(c.id)}</td>
+                        <td class="px-4 py-2.5 font-bold text-slate-800">${esc(c.title)}</td>
+                        <td class="px-4 py-2.5 text-slate-500">${esc(c.sort ?? 0)}</td>
+                        <td class="px-4 py-2.5">${c.status === 'n' ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">미사용</span>' : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">사용</span>'}</td>
+                        <td class="px-4 py-2.5 text-slate-400">${esc(c.createdAt || '-')}</td>
+                        <td class="px-4 py-2.5 text-right space-x-1">
+                          <button type="button" data-wm-crew-edit="${esc(c.id)}" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-indigo-100 text-slate-700 font-bold text-[11px]">수정</button>
+                          <button type="button" data-wm-crew-del="${esc(c.id)}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">삭제</button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        } else if (_wmSubTab === 'holidays') {
+          subBody = `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <form id="wm-holiday-form" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 h-fit">
+                <h3 class="text-sm font-bold text-slate-800">휴일 추가 (종일 차단)</h3>
+                <p class="text-[11px] text-slate-400">등록 시 홈페이지와 유스나루 시간표 양쪽 모두 해당 날짜가 휴일로 표시됩니다.</p>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">구분 (공간)</label>
+                  <select id="wm-hol-cat" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white">
+                    ${WM_CATS.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+                  </select>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">날짜</label>
+                  <input id="wm-hol-date" type="date" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold">휴일 등록</button>
+              </form>
+              <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <table class="w-full text-xs">
+                  <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+                    <tr>
+                      <th class="px-4 py-2.5 text-left font-bold">#</th>
+                      <th class="px-4 py-2.5 text-left font-bold">구분</th>
+                      <th class="px-4 py-2.5 text-left font-bold">날짜</th>
+                      <th class="px-4 py-2.5 text-left font-bold">등록일</th>
+                      <th class="px-4 py-2.5 text-right font-bold">관리</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${holidays.length === 0 ? `<tr><td colspan="5" class="py-10 text-center text-slate-400">등록된 휴일이 없습니다.</td></tr>` : holidays.map(h => `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="px-4 py-2.5 font-mono text-slate-400">${esc(h.id)}</td>
+                        <td class="px-4 py-2.5 font-bold text-slate-800">${esc(h.category)}</td>
+                        <td class="px-4 py-2.5 font-bold text-rose-600">${esc(h.date)}</td>
+                        <td class="px-4 py-2.5 text-slate-400">${esc(h.createdAt || '-')}</td>
+                        <td class="px-4 py-2.5 text-right">
+                          <button type="button" data-wm-hol-del="${esc(h.id)}" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">삭제</button>
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        } else {
+          const filteredHT = holidayTimes.filter(h => _wmHtFilter === 'all' || (_wmHtFilter === 'auto' ? h.isAuto : !h.isAuto));
+          subBody = `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <form id="wm-ht-form" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 h-fit">
+                <h3 class="text-sm font-bold text-slate-800">휴일시간 수동 추가</h3>
+                <p class="text-[11px] text-slate-400">우리 예약시스템의 기존 예약은 자동으로 [자동차단] 등록되며, 별도 수동 차단도 여기서 관리할 수 있습니다.</p>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">구분 (공간)</label>
+                  <select id="wm-ht-cat" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white">
+                    ${WM_CATS.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('')}
+                  </select>
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">날짜</label>
+                    <input id="wm-ht-date" type="date" required class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">시간</label>
+                    <select id="wm-ht-time" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl bg-white">
+                      ${WM_TIMES.map(t => `<option value="${t}">${t}</option>`).join('')}
+                    </select>
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">내용 (사유)</label>
+                  <input id="wm-ht-content" type="text" placeholder="예: 시설 점검" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold">휴일시간 등록</button>
+              </form>
+              <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="p-3 border-b border-slate-100 flex flex-wrap gap-1.5">
+                  ${[['all','전체 ('+holidayTimes.length+')'],['manual','수동 ('+manualHtCount+')'],['auto','예약시스템 자동차단 ('+autoCount+')']].map(([f, lbl]) => `
+                    <button type="button" data-wm-ht-filter="${f}" class="px-2.5 py-1 rounded-lg text-xs font-bold ${_wmHtFilter === f ? 'bg-slate-800 text-white' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}">${lbl}</button>
+                  `).join('')}
+                </div>
+                <div class="overflow-x-auto max-h-[480px] overflow-y-auto">
+                  <table class="w-full text-xs">
+                    <thead class="bg-slate-50 text-slate-500 border-b border-slate-100 sticky top-0">
+                      <tr>
+                        <th class="px-3 py-2.5 text-left font-bold">유형</th>
+                        <th class="px-3 py-2.5 text-left font-bold">구분</th>
+                        <th class="px-3 py-2.5 text-left font-bold">날짜 · 시간</th>
+                        <th class="px-3 py-2.5 text-left font-bold">내용</th>
+                        <th class="px-3 py-2.5 text-right font-bold">관리</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${filteredHT.length === 0 ? `<tr><td colspan="5" class="py-10 text-center text-slate-400">등록된 휴일시간이 없습니다.</td></tr>` : filteredHT.map(h => `
+                        <tr class="hover:bg-slate-50/70">
+                          <td class="px-3 py-2">${h.isAuto ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-100 text-indigo-700">자동차단</span>' : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700">수동</span>'}</td>
+                          <td class="px-3 py-2 font-bold text-slate-700">${esc(h.category)}</td>
+                          <td class="px-3 py-2 whitespace-nowrap"><span class="font-bold">${esc(h.date)}</span> <span class="text-slate-500">${esc(h.time)}</span></td>
+                          <td class="px-3 py-2 text-slate-600 max-w-[180px] truncate" title="${esc(h.content || '')}">${esc(h.content || '-')}</td>
+                          <td class="px-3 py-2 text-right">
+                            <button type="button" data-wm-ht-del="${esc(h.id)}" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">삭제</button>
+                          </td>
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>`;
+        }
+
+        panel.innerHTML = `
+          <div class="space-y-5 max-w-6xl mx-auto">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 class="text-xl font-extrabold text-slate-800 flex items-center gap-2">
+                  <i data-lucide="globe" class="w-5 h-5 text-indigo-600"></i>
+                  홈페이지 예약 연동 (웹메이커)
+                </h1>
+                <p class="text-xs text-slate-400 mt-0.5">신청내역 · 동아리명 · 휴일 · 휴일시간(기존 예약 자동차단) 10분 자동동기화 · 마지막 동기화: <b class="text-slate-600">${esc(lastSyncLabel)}</b></p>
+              </div>
+              <button type="button" id="wm-sync-now-btn" class="px-4 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold shadow-sm flex items-center gap-1.5">
+                <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 지금 전체 동기화
+              </button>
+            </div>
+
+            <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-slate-400">신청내역 (대기 ${pendingCount}건)</p>
+                <p class="text-2xl font-black text-slate-800 mt-1">${reservations.length}<span class="text-xs font-semibold text-slate-400 ml-1">건</span></p>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-slate-400">등록 동아리</p>
+                <p class="text-2xl font-black text-slate-800 mt-1">${crews.length}<span class="text-xs font-semibold text-slate-400 ml-1">개</span></p>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-slate-400">휴일관리</p>
+                <p class="text-2xl font-black text-rose-600 mt-1">${holidays.length}<span class="text-xs font-semibold text-slate-400 ml-1">일</span></p>
+              </div>
+              <div class="bg-white rounded-2xl border border-slate-200 p-4 shadow-sm">
+                <p class="text-[11px] font-bold text-slate-400">휴일시간 (자동차단 ${autoCount}건)</p>
+                <p class="text-2xl font-black text-indigo-600 mt-1">${holidayTimes.length}<span class="text-xs font-semibold text-slate-400 ml-1">건</span></p>
+              </div>
+            </div>
+
+            <div class="flex flex-wrap gap-2">
+              ${subTabBtn('reservations', '신청내역관리', reservations.length)}
+              ${subTabBtn('crews', '동아리명 관리', crews.length)}
+              ${subTabBtn('holidays', '휴일관리', holidays.length)}
+              ${subTabBtn('holiday_times', '휴일시간관리', holidayTimes.length)}
+            </div>
+
+            ${subBody}
+          </div>`;
+
+        lucide.createIcons();
+
+        // 서브탭 전환
+        panel.querySelectorAll('[data-wm-subtab]').forEach(btn => {
+          btn.addEventListener('click', () => { _wmSubTab = btn.dataset.wmSubtab; _wmEditingCrewId = ''; renderWebmakerPanel(); });
+        });
+        panel.querySelectorAll('[data-wm-res-filter]').forEach(btn => {
+          btn.addEventListener('click', () => { _wmResFilter = btn.dataset.wmResFilter; renderWebmakerPanel(); });
+        });
+        panel.querySelectorAll('[data-wm-ht-filter]').forEach(btn => {
+          btn.addEventListener('click', () => { _wmHtFilter = btn.dataset.wmHtFilter; renderWebmakerPanel(); });
+        });
+
+        // 지금 전체 동기화
+        document.getElementById('wm-sync-now-btn')?.addEventListener('click', async e => {
+          const btn = e.currentTarget;
+          btn.disabled = true; btn.innerHTML = `<i data-lucide="loader-2" class="w-3.5 h-3.5 animate-spin"></i> 동기화 중...`; lucide.createIcons();
+          try {
+            const res = await callWebmakerGas({ action: 'webmakerSync' });
+            const s = res.stats || {};
+            showToast(`동기화 완료! 신청 ${s.reservations ?? 0}건 · 동아리 ${s.crews ?? 0}개 · 자동차단 ${s.autoBlocks ?? 0}건`, 'success');
+            await renderWebmakerPanel();
+          } catch (err) {
+            showToast('동기화 실패: ' + koErr(err), 'error');
+            btn.disabled = false; btn.innerHTML = `<i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i> 지금 전체 동기화`; lucide.createIcons();
+          }
+        });
+
+        // 신청내역 상태 변경 / 삭제
+        panel.querySelectorAll('[data-wm-res-status]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const wmId = btn.dataset.wmResStatus, status = btn.dataset.status;
+            if (!confirm(`예약 #${wmId}의 상태를 '${status}'(으)로 변경할까요? (홈페이지·구글시트 동시 반영)`)) return;
+            btn.disabled = true;
+            try {
+              await callWebmakerGas({ action: 'webmakerReservationStatus', wmId, status });
+              showToast(`#${wmId} 상태를 '${status}'(으)로 변경했습니다.`, 'success');
+              await renderWebmakerPanel();
+            } catch (err) { showToast('변경 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+          });
+        });
+        panel.querySelectorAll('[data-wm-res-del]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const wmId = btn.dataset.wmResDel;
+            if (!confirm(`홈페이지에서 예약 #${wmId}을(를) 영구 삭제할까요?`)) return;
+            btn.disabled = true;
+            try {
+              await callWebmakerGas({ action: 'webmakerReservationDelete', wmId });
+              showToast(`예약 #${wmId}을(를) 삭제했습니다.`, 'info');
+              await renderWebmakerPanel();
+            } catch (err) { showToast('삭제 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+          });
+        });
+
+        // 동아리 추가/수정/삭제
+        document.getElementById('wm-crew-form')?.addEventListener('submit', async e => {
+          e.preventDefault();
+          const btn = e.currentTarget.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            await callWebmakerGas({
+              action: 'webmakerCrewSave',
+              wmId: document.getElementById('wm-crew-id').value,
+              title: document.getElementById('wm-crew-title').value.trim(),
+              sort: document.getElementById('wm-crew-sort').value,
+              status: document.getElementById('wm-crew-status').value,
+            });
+            _wmEditingCrewId = '';
+            showToast('동아리 정보가 홈페이지에 반영되었습니다.', 'success');
+            await renderWebmakerPanel();
+          } catch (err) { showToast('저장 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+        });
+        document.getElementById('wm-crew-cancel-edit')?.addEventListener('click', () => { _wmEditingCrewId = ''; renderWebmakerPanel(); });
+        panel.querySelectorAll('[data-wm-crew-edit]').forEach(btn => {
+          btn.addEventListener('click', () => { _wmEditingCrewId = btn.dataset.wmCrewEdit; renderWebmakerPanel(); });
+        });
+        panel.querySelectorAll('[data-wm-crew-del]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const wmId = btn.dataset.wmCrewDel;
+            if (!confirm(`동아리 #${wmId}을(를) 홈페이지에서 삭제할까요?`)) return;
+            btn.disabled = true;
+            try {
+              await callWebmakerGas({ action: 'webmakerCrewDelete', wmId });
+              showToast('동아리가 삭제되었습니다.', 'info');
+              await renderWebmakerPanel();
+            } catch (err) { showToast('삭제 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+          });
+        });
+
+        // 휴일 추가/삭제
+        document.getElementById('wm-holiday-form')?.addEventListener('submit', async e => {
+          e.preventDefault();
+          const btn = e.currentTarget.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            await callWebmakerGas({
+              action: 'webmakerHolidayAdd',
+              category: document.getElementById('wm-hol-cat').value,
+              date: document.getElementById('wm-hol-date').value,
+            });
+            showToast('휴일이 등록되었습니다.', 'success');
+            await renderWebmakerPanel();
+          } catch (err) { showToast('등록 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+        });
+        panel.querySelectorAll('[data-wm-hol-del]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const wmId = btn.dataset.wmHolDel;
+            if (!confirm(`휴일 #${wmId}을(를) 삭제할까요?`)) return;
+            btn.disabled = true;
+            try {
+              await callWebmakerGas({ action: 'webmakerHolidayDelete', wmId });
+              showToast('휴일이 삭제되었습니다.', 'info');
+              await renderWebmakerPanel();
+            } catch (err) { showToast('삭제 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+          });
+        });
+
+        // 휴일시간 추가/삭제
+        document.getElementById('wm-ht-form')?.addEventListener('submit', async e => {
+          e.preventDefault();
+          const btn = e.currentTarget.querySelector('button[type="submit"]');
+          btn.disabled = true;
+          try {
+            await callWebmakerGas({
+              action: 'webmakerHolidayTimeAdd',
+              category: document.getElementById('wm-ht-cat').value,
+              date: document.getElementById('wm-ht-date').value,
+              time: document.getElementById('wm-ht-time').value,
+              content: document.getElementById('wm-ht-content').value.trim(),
+            });
+            showToast('휴일시간이 등록되었습니다.', 'success');
+            await renderWebmakerPanel();
+          } catch (err) { showToast('등록 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+        });
+        panel.querySelectorAll('[data-wm-ht-del]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const wmId = btn.dataset.wmHtDel;
+            if (!confirm(`휴일시간 #${wmId}을(를) 삭제할까요?`)) return;
+            btn.disabled = true;
+            try {
+              await callWebmakerGas({ action: 'webmakerHolidayTimeDelete', wmId });
+              showToast('휴일시간이 삭제되었습니다.', 'info');
+              await renderWebmakerPanel();
+            } catch (err) { showToast('삭제 실패: ' + koErr(err), 'error'); btn.disabled = false; }
+          });
+        });
+      } catch (err) {
+        panel.innerHTML = `<div class="text-center py-16 text-red-500">홈페이지 연동 패널 로드 오류: ${esc(err.message)}</div>`;
+      }
+    }
+
+    // ========== RENDER: API · 웹훅 (키오스크 연동 관리) ==========
+    let _kioskSubTab = 'keys';
+    let _lastIssuedApiKey = '';
+
+    async function sha256HexBrowser(str) {
+      const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(str));
+      return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+    function genSecureToken(prefix, byteLen = 24) {
+      const bytes = crypto.getRandomValues(new Uint8Array(byteLen));
+      return prefix + Array.from(bytes).map(b => b.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function renderKioskApiPanel() {
+      const panel = document.getElementById('panel-kiosk-api');
+      panel.innerHTML = `<div class="text-center py-16 text-slate-400">API · 웹훅 설정을 불러오는 중...</div>`;
+      const baseUrl = `${window.ENV?.SUPABASE_URL || ''}/functions/v1/kiosk-api`;
+      const ALL_SCOPES = [
+        ['read', '조회 (시간표·공간·예약)'],
+        ['reserve', '예약 생성·수정'],
+        ['cancel', '예약 취소'],
+        ['checkin', '입실 체크인'],
+        ['webhooks', '웹훅 관리'],
+      ];
+      const ALL_EVENTS = [
+        ['reservation.created', '예약 생성'],
+        ['reservation.updated', '예약 수정'],
+        ['reservation.cancelled', '예약 취소'],
+        ['reservation.approved', '예약 승인'],
+        ['reservation.checkin', '입실 체크인'],
+        ['schedule.changed', '정규일정 변경'],
+        ['block.changed', '휴일/차단 변경'],
+      ];
+
+      try {
+        let keys = [], webhooks = [], deliveries = [], tableMissing = false;
+        try {
+          const [kRes, wRes, dRes] = await Promise.all([
+            supabase.from('api_keys').select('*').order('created_at', { ascending: false }),
+            supabase.from('webhook_endpoints').select('*').order('created_at', { ascending: false }),
+            supabase.from('webhook_deliveries').select('*').order('created_at', { ascending: false }).limit(40),
+          ]);
+          if (kRes.error && /relation|does not exist|schema cache/i.test(kRes.error.message || '')) tableMissing = true;
+          keys = kRes.data || [];
+          webhooks = wRes.data || [];
+          deliveries = dRes.data || [];
+        } catch { tableMissing = true; }
+
+        const subBtn = (id, label, count) => {
+          const on = _kioskSubTab === id;
+          return `<button type="button" data-kiosk-subtab="${id}" class="px-3.5 py-2 rounded-xl text-xs font-bold transition-all flex items-center gap-1.5 ${on ? 'bg-cyan-600 text-white shadow-sm' : 'bg-white text-slate-600 border border-slate-200 hover:bg-slate-50'}">
+            ${label} <span class="px-1.5 py-0.5 rounded-full text-[10px] ${on ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-500'}">${count}</span>
+          </button>`;
+        };
+
+        const issuedBanner = _lastIssuedApiKey ? `
+          <div class="bg-amber-50 border-2 border-amber-300 rounded-2xl p-4 space-y-2">
+            <div class="flex items-center justify-between gap-2">
+              <p class="text-xs font-extrabold text-amber-800">⚠️ 새 API 키가 발급되었습니다 — 이 원문 키는 지금 1회만 표시됩니다. 반드시 복사해 키오스크 설정에 저장하세요!</p>
+              <button type="button" id="kiosk-dismiss-key" class="text-xs text-amber-600 hover:text-amber-800 font-bold">닫기</button>
+            </div>
+            <div class="flex items-center gap-2">
+              <code id="kiosk-issued-key-val" class="flex-1 bg-white border border-amber-200 rounded-xl px-3 py-2 text-xs font-mono text-slate-800 break-all select-all">${esc(_lastIssuedApiKey)}</code>
+              <button type="button" id="kiosk-copy-issued" class="px-3 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0">복사</button>
+            </div>
+          </div>` : '';
+
+        const missingBanner = tableMissing ? `
+          <div class="bg-rose-50 border border-rose-200 rounded-2xl p-4 text-xs text-rose-700 space-y-1">
+            <p class="font-bold">⚠️ API/웹훅 테이블이 아직 생성되지 않았습니다.</p>
+            <p>Supabase Dashboard → SQL Editor에서 <code class="bg-white px-1.5 py-0.5 rounded border border-rose-200">supabase/migration_kiosk_api.sql</code> 을 1회 실행한 뒤 새로고침하세요.</p>
+          </div>` : '';
+
+        let bodyHtml = '';
+        if (_kioskSubTab === 'keys') {
+          bodyHtml = `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <form id="kiosk-key-form" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 h-fit">
+                <h3 class="text-sm font-bold text-slate-800">새 API 키 발급</h3>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">기기 / 용도명</label>
+                  <input id="kk-name" type="text" required placeholder="예: 1층 로비 키오스크" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                </div>
+                <div class="grid grid-cols-2 gap-2">
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">키오스크 ID</label>
+                    <input id="kk-kid" type="text" placeholder="예: kiosk-1f" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl font-mono">
+                  </div>
+                  <div>
+                    <label class="block text-xs font-bold text-slate-600 mb-1">분당 한도</label>
+                    <input id="kk-rl" type="number" value="120" min="10" max="1000" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                  </div>
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1.5">허용 권한 (Scopes)</label>
+                  <div class="space-y-1.5">
+                    ${ALL_SCOPES.map(([sc, lbl]) => `
+                      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input type="checkbox" name="kk-scope" value="${sc}" ${sc !== 'webhooks' ? 'checked' : ''} class="rounded text-cyan-600">
+                        <span class="font-mono text-[11px] font-bold text-slate-500">${sc}</span> · ${lbl}
+                      </label>`).join('')}
+                  </div>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold">API 키 발급</button>
+              </form>
+              <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                  <table class="w-full text-xs">
+                    <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+                      <tr>
+                        <th class="px-4 py-2.5 text-left font-bold">이름 · 키 접두어</th>
+                        <th class="px-4 py-2.5 text-left font-bold">권한</th>
+                        <th class="px-4 py-2.5 text-left font-bold">최근 사용</th>
+                        <th class="px-4 py-2.5 text-left font-bold">상태</th>
+                        <th class="px-4 py-2.5 text-right font-bold">관리</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${keys.length === 0 ? `<tr><td colspan="5" class="py-10 text-center text-slate-400">발급된 API 키가 없습니다.</td></tr>` : keys.map(k => `
+                        <tr class="hover:bg-slate-50/70">
+                          <td class="px-4 py-2.5">
+                            <div class="font-bold text-slate-800">${esc(k.name)} ${k.kiosk_id ? `<span class="text-[10px] font-mono text-cyan-600">(${esc(k.kiosk_id)})</span>` : ''}</div>
+                            <div class="font-mono text-[11px] text-slate-400">${esc(k.key_prefix)}••••••••</div>
+                          </td>
+                          <td class="px-4 py-2.5"><div class="flex flex-wrap gap-1">${(k.scopes || []).map(s => `<span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-600 font-mono text-[10px]">${esc(s)}</span>`).join('')}</div></td>
+                          <td class="px-4 py-2.5 text-slate-400 whitespace-nowrap">${k.last_used_at ? new Date(k.last_used_at).toLocaleString('ko-KR') : '미사용'}</td>
+                          <td class="px-4 py-2.5">${k.is_active ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-700">활성</span>' : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-500">비활성</span>'}</td>
+                          <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-1">
+                            <button type="button" data-kk-toggle="${esc(k.id)}" data-active="${k.is_active ? '1' : '0'}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px]">${k.is_active ? '중지' : '활성'}</button>
+                            <button type="button" data-kk-del="${esc(k.id)}" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">폐기</button>
+                          </td>
+                        </tr>`).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>`;
+        } else if (_kioskSubTab === 'webhooks') {
+          bodyHtml = `
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <form id="kiosk-wh-form" class="bg-white rounded-2xl border border-slate-200 p-5 shadow-sm space-y-3 h-fit">
+                <h3 class="text-sm font-bold text-slate-800">웹훅(Webhook) 등록</h3>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">이름</label>
+                  <input id="kwh-name" type="text" required placeholder="예: 1층 키오스크 수신 서버" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1">수신 URL (POST)</label>
+                  <input id="kwh-url" type="url" required placeholder="https://kiosk.example.com/webhooks/youthnaroo" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl font-mono">
+                </div>
+                <div>
+                  <label class="block text-xs font-bold text-slate-600 mb-1.5">구독 이벤트</label>
+                  <div class="space-y-1.5">
+                    ${ALL_EVENTS.map(([ev, lbl]) => `
+                      <label class="flex items-center gap-2 text-xs text-slate-700 cursor-pointer">
+                        <input type="checkbox" name="kwh-ev" value="${ev}" checked class="rounded text-cyan-600">
+                        <span class="font-mono text-[10px] font-bold text-slate-500">${ev}</span> · ${lbl}
+                      </label>`).join('')}
+                  </div>
+                </div>
+                <button type="submit" class="w-full py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-700 text-white text-xs font-bold">웹훅 등록 (시크릿 자동생성)</button>
+              </form>
+              <div class="lg:col-span-2 bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+                <div class="overflow-x-auto">
+                  <table class="w-full text-xs">
+                    <thead class="bg-slate-50 text-slate-500 border-b border-slate-100">
+                      <tr>
+                        <th class="px-4 py-2.5 text-left font-bold">엔드포인트 · 시크릿</th>
+                        <th class="px-4 py-2.5 text-left font-bold">이벤트</th>
+                        <th class="px-4 py-2.5 text-left font-bold">최근 응답</th>
+                        <th class="px-4 py-2.5 text-right font-bold">관리</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                      ${webhooks.length === 0 ? `<tr><td colspan="4" class="py-10 text-center text-slate-400">등록된 웹훅이 없습니다.</td></tr>` : webhooks.map(w => `
+                        <tr class="hover:bg-slate-50/70">
+                          <td class="px-4 py-2.5 max-w-[260px]">
+                            <div class="font-bold text-slate-800 flex items-center gap-1.5">
+                              <span class="w-2 h-2 rounded-full ${w.is_active ? 'bg-emerald-500' : 'bg-slate-300'}"></span>
+                              ${esc(w.name)}
+                            </div>
+                            <div class="font-mono text-[11px] text-slate-500 truncate" title="${esc(w.url)}">${esc(w.url)}</div>
+                            <div class="mt-1 flex items-center gap-1">
+                              <code class="text-[10px] font-mono bg-slate-100 px-1.5 py-0.5 rounded text-slate-600">${esc(String(w.secret || '').slice(0, 14))}•••</code>
+                              <button type="button" data-kwh-copy-sec="${esc(w.secret || '')}" class="text-[10px] font-bold text-cyan-600 hover:underline">시크릿 복사</button>
+                            </div>
+                          </td>
+                          <td class="px-4 py-2.5"><div class="flex flex-wrap gap-1">${(w.events || []).map(e => `<span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-700 font-mono text-[10px]">${esc(e)}</span>`).join('')}</div></td>
+                          <td class="px-4 py-2.5 whitespace-nowrap">
+                            ${w.last_status_code ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${w.last_status_code >= 200 && w.last_status_code < 300 ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">HTTP ${w.last_status_code}</span>` : '<span class="text-slate-400">미발송</span>'}
+                            ${w.last_error ? `<div class="text-[10px] text-rose-500 truncate max-w-[120px]" title="${esc(w.last_error)}">${esc(w.last_error)}</div>` : ''}
+                          </td>
+                          <td class="px-4 py-2.5 text-right whitespace-nowrap space-x-1">
+                            <button type="button" data-kwh-test="${esc(w.id)}" class="px-2 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-700 font-bold text-[11px]">테스트</button>
+                            <button type="button" data-kwh-toggle="${esc(w.id)}" data-active="${w.is_active ? '1' : '0'}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[11px]">${w.is_active ? '중지' : '활성'}</button>
+                            <button type="button" data-kwh-del="${esc(w.id)}" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-600 font-bold text-[11px]">삭제</button>
+                          </td>
+                        </tr>`).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>`;
+        } else {
+          bodyHtml = `
+            <div class="bg-white rounded-2xl border border-slate-200 shadow-sm overflow-hidden">
+              <div class="overflow-x-auto max-h-[520px] overflow-y-auto">
+                <table class="w-full text-xs">
+                  <thead class="bg-slate-50 text-slate-500 border-b border-slate-100 sticky top-0">
+                    <tr>
+                      <th class="px-3 py-2.5 text-left font-bold">시각</th>
+                      <th class="px-3 py-2.5 text-left font-bold">이벤트</th>
+                      <th class="px-3 py-2.5 text-left font-bold">대상 URL</th>
+                      <th class="px-3 py-2.5 text-left font-bold">결과</th>
+                      <th class="px-3 py-2.5 text-left font-bold">소요</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-slate-100">
+                    ${deliveries.length === 0 ? `<tr><td colspan="5" class="py-10 text-center text-slate-400">웹훅 발송 이력이 없습니다.</td></tr>` : deliveries.map(d => `
+                      <tr class="hover:bg-slate-50/70">
+                        <td class="px-3 py-2 text-slate-400 whitespace-nowrap">${d.created_at ? new Date(d.created_at).toLocaleString('ko-KR') : '-'}</td>
+                        <td class="px-3 py-2 font-mono font-bold text-slate-700">${esc(d.event)}</td>
+                        <td class="px-3 py-2 font-mono text-[11px] text-slate-500 max-w-[260px] truncate" title="${esc(d.url)}">${esc(d.url)}</td>
+                        <td class="px-3 py-2 whitespace-nowrap">
+                          <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${d.ok ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'}">${d.ok ? `성공 (${d.status_code})` : `실패 (${d.status_code || d.error || 'ERR'})`}</span>
+                        </td>
+                        <td class="px-3 py-2 text-slate-400 font-mono">${d.duration_ms != null ? `${d.duration_ms}ms` : '-'}</td>
+                      </tr>`).join('')}
+                  </tbody>
+                </table>
+              </div>
+            </div>`;
+        }
+
+        panel.innerHTML = `
+          <div class="space-y-5 max-w-6xl mx-auto">
+            <div class="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h1 class="text-xl font-extrabold text-slate-800 flex items-center gap-2">
+                  <i data-lucide="webhook" class="w-5 h-5 text-cyan-600"></i>
+                  키오스크 API · 웹훅(Webhook) 관리
+                </h1>
+                <p class="text-xs text-slate-400 mt-0.5">외부 키오스크/전광판 연동을 위한 REST API 키 발급 및 실시간 HMAC-SHA256 웹훅 관리</p>
+              </div>
+              <button type="button" id="kiosk-health-btn" class="px-3.5 py-2 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-bold flex items-center gap-1.5">
+                <i data-lucide="activity" class="w-3.5 h-3.5"></i> API 상태 확인
+              </button>
+            </div>
+
+            <div class="bg-slate-900 text-slate-100 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
+              <div class="min-w-0 flex-1">
+                <p class="text-[10px] font-bold text-cyan-400 uppercase tracking-wider">REST API Base URL</p>
+                <code class="text-xs font-mono break-all">${esc(baseUrl)}</code>
+              </div>
+              <button type="button" id="kiosk-copy-base" class="px-3 py-1.5 rounded-lg bg-cyan-500 hover:bg-cyan-400 text-slate-950 text-xs font-extrabold shrink-0">URL 복사</button>
+            </div>
+
+            ${missingBanner}
+            ${issuedBanner}
+
+            <div class="flex flex-wrap gap-2">
+              ${subBtn('keys', 'API 키 관리', keys.length)}
+              ${subBtn('webhooks', '웹훅 엔드포인트', webhooks.length)}
+              ${subBtn('deliveries', '발송 로그', deliveries.length)}
+            </div>
+
+            ${bodyHtml}
+          </div>`;
+
+        lucide.createIcons();
+
+        panel.querySelectorAll('[data-kiosk-subtab]').forEach(b => b.addEventListener('click', () => { _kioskSubTab = b.dataset.kioskSubtab; renderKioskApiPanel(); }));
+        document.getElementById('kiosk-copy-base')?.addEventListener('click', () => { navigator.clipboard?.writeText(baseUrl); showToast('Base URL이 복사되었습니다.', 'success'); });
+        document.getElementById('kiosk-copy-issued')?.addEventListener('click', () => { navigator.clipboard?.writeText(_lastIssuedApiKey); showToast('API 키가 복사되었습니다.', 'success'); });
+        document.getElementById('kiosk-dismiss-key')?.addEventListener('click', () => { _lastIssuedApiKey = ''; renderKioskApiPanel(); });
+
+        document.getElementById('kiosk-health-btn')?.addEventListener('click', async () => {
+          try {
+            const r = await fetch(`${baseUrl}/v1/health`);
+            const j = await r.json();
+            if (j.ok) showToast(`API 정상 동작 중 (v${j.version} · ${j.nowKst})`, 'success');
+            else showToast('API 응답 오류: ' + JSON.stringify(j), 'error');
+          } catch (e) {
+            showToast('API 함수가 아직 배포되지 않았습니다. 가이드의 supabase functions deploy 명령어를 실행해주세요.', 'error');
+          }
+        });
+
+        // API 키 발급
+        document.getElementById('kiosk-key-form')?.addEventListener('submit', async e => {
+          e.preventDefault();
+          const name = document.getElementById('kk-name').value.trim();
+          const kioskId = document.getElementById('kk-kid').value.trim();
+          const rl = Number(document.getElementById('kk-rl').value) || 120;
+          const scopes = Array.from(document.querySelectorAll('input[name="kk-scope"]:checked')).map(c => c.value);
+          if (!scopes.length) { showToast('권한을 1개 이상 선택하세요.', 'error'); return; }
+          try {
+            const rawKey = genSecureToken('yn_live_', 24);
+            const hash = await sha256HexBrowser(rawKey);
+            const { error } = await supabase.from('api_keys').insert({
+              name, kiosk_id: kioskId, key_prefix: rawKey.slice(0, 14), key_hash: hash,
+              scopes, rate_limit_per_min: rl, created_by: currentUser?.displayName || currentUser?.username || 'admin',
+            });
+            if (error) throw error;
+            _lastIssuedApiKey = rawKey;
+            showToast('새 API 키가 발급되었습니다.', 'success');
+            await renderKioskApiPanel();
+          } catch (err) { showToast('발급 실패: ' + koErr(err), 'error'); }
+        });
+
+        panel.querySelectorAll('[data-kk-toggle]').forEach(btn => btn.addEventListener('click', async () => {
+          const next = btn.dataset.active !== '1';
+          const { error } = await supabase.from('api_keys').update({ is_active: next, updated_at: new Date().toISOString() }).eq('id', btn.dataset.kkToggle);
+          if (error) showToast('변경 실패: ' + koErr(error), 'error');
+          else { showToast(next ? 'API 키를 활성화했습니다.' : 'API 키를 중지했습니다.', 'info'); renderKioskApiPanel(); }
+        }));
+        panel.querySelectorAll('[data-kk-del]').forEach(btn => btn.addEventListener('click', async () => {
+          if (!confirm('이 API 키를 영구 폐기할까요? 연결된 키오스크가 즉시 차단됩니다.')) return;
+          const { error } = await supabase.from('api_keys').delete().eq('id', btn.dataset.kkDel);
+          if (error) showToast('폐기 실패: ' + koErr(error), 'error');
+          else { showToast('API 키가 폐기되었습니다.', 'info'); renderKioskApiPanel(); }
+        }));
+
+        // 웹훅 등록
+        document.getElementById('kiosk-wh-form')?.addEventListener('submit', async e => {
+          e.preventDefault();
+          const name = document.getElementById('kwh-name').value.trim();
+          const url = document.getElementById('kwh-url').value.trim();
+          const events = Array.from(document.querySelectorAll('input[name="kwh-ev"]:checked')).map(c => c.value);
+          if (!events.length) { showToast('구독 이벤트를 1개 이상 선택하세요.', 'error'); return; }
+          try {
+            const secret = genSecureToken('whsec_', 24);
+            const { error } = await supabase.from('webhook_endpoints').insert({
+              name, url, secret, events, is_active: true, created_by: currentUser?.displayName || currentUser?.username || 'admin',
+            });
+            if (error) throw error;
+            showToast('웹훅이 등록되었습니다.', 'success');
+            await renderKioskApiPanel();
+          } catch (err) { showToast('등록 실패: ' + koErr(err), 'error'); }
+        });
+
+        panel.querySelectorAll('[data-kwh-copy-sec]').forEach(btn => btn.addEventListener('click', () => {
+          navigator.clipboard?.writeText(btn.dataset.kwhCopySec);
+          showToast('웹훅 서명 시크릿이 복사되었습니다.', 'success');
+        }));
+        panel.querySelectorAll('[data-kwh-toggle]').forEach(btn => btn.addEventListener('click', async () => {
+          const next = btn.dataset.active !== '1';
+          const { error } = await supabase.from('webhook_endpoints').update({ is_active: next, updated_at: new Date().toISOString() }).eq('id', btn.dataset.kwhToggle);
+          if (error) showToast('변경 실패: ' + koErr(error), 'error');
+          else { showToast(next ? '웹훅을 활성화했습니다.' : '웹훅을 중지했습니다.', 'info'); renderKioskApiPanel(); }
+        }));
+        panel.querySelectorAll('[data-kwh-del]').forEach(btn => btn.addEventListener('click', async () => {
+          if (!confirm('이 웹훅을 삭제할까요?')) return;
+          const { error } = await supabase.from('webhook_endpoints').delete().eq('id', btn.dataset.kwhDel);
+          if (error) showToast('삭제 실패: ' + koErr(error), 'error');
+          else { showToast('웹훅이 삭제되었습니다.', 'info'); renderKioskApiPanel(); }
+        }));
+        panel.querySelectorAll('[data-kwh-test]').forEach(btn => btn.addEventListener('click', async () => {
+          btn.disabled = true; btn.textContent = '전송 중...';
+          try {
+            const idToken = await auth.currentUser?.getIdToken();
+            const r = await fetch(`${baseUrl}/v1/webhooks/${encodeURIComponent(btn.dataset.kwhTest)}/test`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'X-Firebase-Token': idToken || '' },
+            });
+            const j = await r.json();
+            const first = j.results?.[0];
+            if (first?.ok) showToast(`테스트 성공! HTTP ${first.statusCode} (${first.durationMs}ms)`, 'success');
+            else showToast(`테스트 실패: ${first?.error || j.error?.message || '연결 오류'}`, 'error');
+            await renderKioskApiPanel();
+          } catch (err) {
+            showToast('테스트 호출 실패 (Edge Function 배포 여부를 확인하세요): ' + koErr(err), 'error');
+            btn.disabled = false; btn.textContent = '테스트';
+          }
+        }));
+      } catch (err) {
+        panel.innerHTML = `<div class="text-center py-16 text-red-500">API · 웹훅 패널 로드 오류: ${esc(err.message)}</div>`;
       }
     }
 
@@ -2722,6 +3837,14 @@
           class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
           <i data-lucide="file-spreadsheet" class="w-4 h-4 flex-shrink-0"></i> 구글 시트 연동
         </button>
+        <button data-tab="webmaker"
+          class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
+          <i data-lucide="globe" class="w-4 h-4 flex-shrink-0"></i> 홈페이지 연동
+        </button>
+        <button data-tab="kiosk-api"
+          class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
+          <i data-lucide="webhook" class="w-4 h-4 flex-shrink-0"></i> API · 웹훅
+        </button>
         <button data-tab="invite-codes"
           class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
           <i data-lucide="ticket" class="w-4 h-4 flex-shrink-0"></i> 초대코드
@@ -2753,6 +3876,12 @@
       <button data-tab="sheets"
         class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
           data-lucide="file-spreadsheet" class="w-4 h-4"></i>시트연동</button>
+      <button data-tab="webmaker"
+        class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
+          data-lucide="globe" class="w-4 h-4"></i>홈페이지</button>
+      <button data-tab="kiosk-api"
+        class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
+          data-lucide="webhook" class="w-4 h-4"></i>API</button>
       <button data-tab="invite-codes"
         class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
           data-lucide="ticket" class="w-4 h-4"></i>초대코드</button>
@@ -2770,6 +3899,8 @@
       <div data-panel="activity-logs" id="panel-activity-logs" class="hidden"></div>
       <div data-panel="archive" id="panel-archive" class="hidden"></div>
       <div data-panel="sheets" id="panel-sheets" class="hidden"></div>
+      <div data-panel="webmaker" id="panel-webmaker" class="hidden"></div>
+      <div data-panel="kiosk-api" id="panel-kiosk-api" class="hidden"></div>
       <div data-panel="invite-codes" id="panel-invite-codes" class="hidden"></div>
       <div data-panel="contributors" id="panel-contributors" class="hidden"></div>
     </main>

@@ -242,6 +242,11 @@ async function requireUser() {
 /** 로그아웃. 본체 시간표와 같은 Firebase Auth 세션을 공유하므로 양쪽 모두 로그아웃됨. */
 export async function logout() {
   try { await signOut(auth); } catch {}
+  try {
+    if (window.Capacitor?.isNativePlatform?.()) {
+      await window.Capacitor.Plugins?.OneSignalPush?.logout?.();
+    }
+  } catch {}
   _userPromise = null;
 }
 
@@ -251,9 +256,18 @@ export async function logout() {
  * 페이지 진입 시 최상단에서 `const me = await requireLoginOrRedirect();` 형태로 호출.
  * @returns 로그인 사용자(리다이렉트되면 Promise 미해결로 흐름 종료)
  */
-export async function requireLoginOrRedirect(loginPath = '/') {
+export async function requireLoginOrRedirect(loginPath = '/index.html') {
   const u = await getCurrentUser();
-  if (u) return u;
+  if (u) {
+    try {
+      const osPlugin = window.Capacitor?.isNativePlatform?.() && window.Capacitor.Plugins?.OneSignalPush;
+      const appId = window.ENV?.ONESIGNAL_APP_ID;
+      if (osPlugin && appId) {
+        osPlugin.initialize({ appId }).then(() => osPlugin.login({ externalId: u.uid })).catch(() => {});
+      }
+    } catch {}
+    return u;
+  }
   const back = encodeURIComponent(location.pathname + location.search);
   location.replace(`${loginPath}?return=${back}`);
   return new Promise(() => {}); // 리다이렉트 진행 — 이후 코드 실행 방지
@@ -843,22 +857,35 @@ export async function markChatRead(roomId) {
 
 /* ─────────────────────────── 커뮤니티 접속자(presence) ─────────────────────────── */
 let _presenceTimer = null;
-/** 커뮤니티 접속 하트비트 시작(모든 페이지 상단 접속자 수 표시용). */
+let _communitySessionId = null;
+/** 커뮤니티 접속 하트비트 시작(모든 페이지 상단 접속자 수 표시용 — 다중 접속 및 새로고침 안전). */
 export async function startPresence() {
   const u = await getCurrentUser(); if (!u) return;
-  const ref = doc(db, 'community_presence', u.uid);
-  const beat = () => setDoc(ref, { uid: u.uid, lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
-  beat();
+  if (!_communitySessionId || !_communitySessionId.startsWith(`${u.uid}__`)) {
+    const rand = (typeof crypto !== 'undefined' && crypto.randomUUID)
+      ? crypto.randomUUID().slice(0, 8)
+      : Math.random().toString(36).slice(2, 10);
+    _communitySessionId = `${u.uid}__${rand}`;
+  }
+  const sid = _communitySessionId;
+  const ref = doc(db, 'community_presence', sid);
+  const beat = () => setDoc(ref, { uid: u.uid, sessionId: sid, lastSeen: serverTimestamp() }, { merge: true }).catch(() => {});
+  await beat();
   if (_presenceTimer) clearInterval(_presenceTimer);
   _presenceTimer = setInterval(beat, 20000);
   document.addEventListener('visibilitychange', () => { if (!document.hidden) beat(); });
-  window.addEventListener('beforeunload', () => { try { deleteDoc(ref); } catch {} });
+  const leave = () => { try { deleteDoc(ref); } catch {} };
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('beforeunload', leave);
 }
 /** 최근 45초 내 활동한 접속자 수 구독. cb(count). */
 export function subscribeOnlineCount(cb) {
   const WINDOW = 45000;
   let latest = [];
-  const recount = () => cb(latest.filter(ms => Date.now() - ms < WINDOW).length || 0);
+  const recount = () => {
+    const active = latest.filter(ms => Date.now() - ms < WINDOW).length;
+    cb((_communitySessionId || auth.currentUser) ? Math.max(1, active) : active);
+  };
   const unsub = onSnapshot(collection(db, 'community_presence'), snap => {
     latest = snap.docs.map(d => _tsToMs(d.data().lastSeen));
     recount();

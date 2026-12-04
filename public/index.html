@@ -4,7 +4,7 @@
 
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
     <script>
       // demo.youthnaroo.xyz 는 동일 배포본의 /demo/ 체험판으로 보낸다.
       // 운영 도메인/로컬 개발은 그대로 유지한다.
@@ -24,12 +24,44 @@
     <script src="/js/custom-select.js"></script>
     <script src="/js/modal-scroll-lock.js"></script>
     <script>
-      // OneSignal sync 응답을 SDK보다 먼저 캐시 갱신 — 구 도메인이 캐시된 경우 해소
-      var _osId = window.ENV && window.ENV.ONESIGNAL_APP_ID;
-      if (_osId) fetch('https://api.onesignal.com/sync/' + _osId + '/web?callback=__jp0',
-        { cache: 'reload' }).catch(function(){});
+      window.__osPushOk = false;
+      window.__isNativeApp = !!(window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform());
+      if (!window.__isNativeApp) {
+        // OneSignal sync 응답을 SDK보다 먼저 캐시 갱신 — 구 도메인이 캐시된 경우 해소
+        var _osId = window.ENV && window.ENV.ONESIGNAL_APP_ID;
+        if (_osId) fetch('https://api.onesignal.com/sync/' + _osId + '/web?callback=__jp0',
+          { cache: 'reload' }).catch(function(){});
+        var _osScript = document.createElement('script');
+        _osScript.src = 'https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js';
+        _osScript.defer = true;
+        document.head.appendChild(_osScript);
+
+        window.OneSignalDeferred = window.OneSignalDeferred || [];
+        OneSignalDeferred.push(async function(OneSignal) {
+          try {
+            await OneSignal.init({
+              appId: (window.ENV && window.ENV.ONESIGNAL_APP_ID) || "",
+              serviceWorkerPath: '/OneSignalSDKWorker.js',
+              allowLocalhostAsSecureOrigin: true,
+              notifyButton: { enable: false },
+              // OneSignal 이 스스로 띄우는 영어 프롬프트(슬라이드다운/네이티브 자동요청)를 전부 끈다.
+              // 알림 권한은 오직 우리 자체 한국어 모달에서 '알림 켜기'를 눌렀을 때만 요청한다(js/push.js).
+              autoResubscribe: false,
+              autoRegister: false,
+              promptOptions: {
+                slidedown: { prompts: [] },
+                native: { enabled: false, autoPrompt: false },
+              },
+            });
+            window.__osPushOk = true;
+          } catch(e) {
+            // 브라우저 HTTP 캐시에 구 도메인 응답이 남아 있을 때 발생.
+            // 1시간 후 자동 해소되며 그 전까지는 push 기능만 비활성화.
+            console.warn('[OneSignal] Push 비활성화 (도메인 캐시 불일치):', e.message);
+          }
+        });
+      }
     </script>
-    <script src="https://cdn.onesignal.com/sdks/web/v16/OneSignalSDK.page.js" defer></script>
     <style>
       /* OneSignal 대시보드가 'Typical Site' 설정이라 아래 init 의 promptOptions 가 무시되고,
          첫 접속 10초 뒤 영어 구독 슬라이드다운이 자동으로 뜬다. 화면에서 아예 숨긴다.
@@ -37,33 +69,6 @@
       #onesignal-slidedown-container,
       #onesignal-popover-container { display: none !important; }
     </style>
-    <script>
-      window.__osPushOk = false;
-      window.OneSignalDeferred = window.OneSignalDeferred || [];
-      OneSignalDeferred.push(async function(OneSignal) {
-        try {
-          await OneSignal.init({
-            appId: (window.ENV && window.ENV.ONESIGNAL_APP_ID) || "",
-            serviceWorkerPath: '/OneSignalSDKWorker.js',
-            allowLocalhostAsSecureOrigin: true,
-            notifyButton: { enable: false },
-            // OneSignal 이 스스로 띄우는 영어 프롬프트(슬라이드다운/네이티브 자동요청)를 전부 끈다.
-            // 알림 권한은 오직 우리 자체 한국어 모달에서 '알림 켜기'를 눌렀을 때만 요청한다(js/push.js).
-            autoResubscribe: false,
-            autoRegister: false,
-            promptOptions: {
-              slidedown: { prompts: [] },
-              native: { enabled: false, autoPrompt: false },
-            },
-          });
-          window.__osPushOk = true;
-        } catch(e) {
-          // 브라우저 HTTP 캐시에 구 도메인 응답이 남아 있을 때 발생.
-          // 1시간 후 자동 해소되며 그 전까지는 push 기능만 비활성화.
-          console.warn('[OneSignal] Push 비활성화 (도메인 캐시 불일치):', e.message);
-        }
-      });
-    </script>
     <script type="module" src="js/app.js"></script>
 
     <link rel="stylesheet" href="css/style.css">
@@ -79,39 +84,43 @@
     <!-- Header -->
     <header
         class="bg-white/95 backdrop-blur-sm border-b border-slate-200 py-3 px-4 md:px-6 sticky top-0 z-40 shadow-sm">
-        <div class="max-w-[1700px] mx-auto flex items-center justify-between gap-3">
-            <div class="flex items-center gap-3">
+        <div class="max-w-[1700px] mx-auto flex flex-wrap lg:flex-nowrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2 sm:gap-3 min-w-0">
                 <div
                     class="bg-gradient-to-br from-teal-500 to-teal-600 text-white p-2 rounded-xl shadow-sm flex-shrink-0">
                     <i data-lucide="calendar-range" class="w-5 h-5"></i>
                 </div>
-                <div>
-                    <h1 class="text-sm sm:text-base md:text-lg font-bold text-slate-900 leading-tight">유스나루 예약</h1>
-                    <p class="text-[10px] text-slate-400 hidden sm:block">서울시립마포청소년센터 · 실시간 활동실 예약 시스템 v2</p>
+                <div class="min-w-0">
+                    <h1 class="text-sm sm:text-base md:text-lg font-bold text-slate-900 leading-tight whitespace-nowrap">유스나루 예약</h1>
+                    <p class="text-[10px] text-slate-400 hidden sm:block truncate">서울시립마포청소년센터 · 실시간 활동실 예약 시스템 v2</p>
                 </div>
             </div>
-            <div class="flex items-center gap-2">
+            <!-- 화면 전환·커뮤니티: 모바일 레이아웃(lg 미만)에서는 둘째 줄에 두고, lg 이상에서는 한 줄에 놓는다.
+                 좁은 폭에서 한 줄에 몰아넣으면 버튼이 눌려 글자가 세로로 줄바꿈된다. -->
+            <div class="order-last lg:order-none w-full lg:w-auto lg:ml-auto flex items-center gap-2">
                 <button id="btn-simple-mode-toggle" type="button"
-                    class="hidden lg:hidden items-center gap-1 text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    class="hidden lg:hidden flex flex-1 sm:flex-none items-center justify-center gap-1 whitespace-nowrap text-xs font-semibold text-teal-700 bg-teal-50 hover:bg-teal-100 border border-teal-200 px-2.5 py-2 rounded-lg transition-all">
                     <i data-lucide="smartphone" class="w-3.5 h-3.5"></i>
                     <span>전체보기</span>
                 </button>
-                <a href="community/" id="btn-community"
-                    class="flex items-center gap-1.5 text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-1.5 rounded-lg transition-all">
+                <a href="community/home.html" id="btn-community"
+                    class="flex flex-1 sm:flex-none items-center justify-center gap-1.5 whitespace-nowrap text-xs font-semibold text-indigo-700 bg-indigo-50 hover:bg-indigo-100 border border-indigo-200 px-2.5 py-2 lg:py-1.5 rounded-lg transition-all">
                     <i data-lucide="messages-square" class="w-3.5 h-3.5"></i>
-                    <span class="hidden sm:inline">커뮤니티</span>
+                    <span>커뮤니티</span>
                 </a>
-                <div class="hidden md:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-lg">
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <div class="hidden lg:flex items-center gap-1.5 bg-slate-100 px-2.5 py-1.5 rounded-lg whitespace-nowrap">
                     <i data-lucide="calendar-days" class="w-3.5 h-3.5 text-slate-500"></i>
                     <span class="text-xs font-semibold text-slate-600" id="week-display">-</span>
                 </div>
                 <button id="btn-archive"
-                    class="hidden md:flex items-center gap-1.5 text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    class="hidden lg:flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-violet-700 bg-violet-50 hover:bg-violet-100 border border-violet-200 px-2.5 py-1.5 rounded-lg transition-all">
                     <i data-lucide="history" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">과거 기록</span>
                 </button>
                 <button id="btn-export"
-                    class="hidden md:flex items-center gap-1.5 text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-lg transition-all">
+                    class="hidden lg:flex items-center gap-1.5 whitespace-nowrap text-xs font-semibold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-2.5 py-1.5 rounded-lg transition-all">
                     <i data-lucide="download" class="w-3.5 h-3.5"></i>
                     <span class="hidden sm:inline">엑셀 저장</span>
                 </button>
@@ -159,7 +168,7 @@
             <!-- Day Tabs + Room Filter -->
             <div id="schedule-toolbar" class="bg-slate-100 p-2 border-b border-slate-200 flex flex-col gap-2">
                 <div class="flex items-center gap-2">
-                    <div id="day-tabs" class="flex gap-1 flex-1"></div>
+                    <div id="day-tabs" class="flex gap-1 flex-1 min-w-0"></div>
                     <button id="btn-left-nav-toggle" class="shrink-0 flex items-center gap-1 text-[11px] font-semibold text-slate-600 bg-slate-100 hover:bg-slate-200 border border-slate-200 px-2.5 py-1.5 rounded-lg transition-all xl:hidden">
                         <i data-lucide="calendar-days" class="w-3.5 h-3.5"></i><span class="hidden sm:inline">달력</span>
                     </button>

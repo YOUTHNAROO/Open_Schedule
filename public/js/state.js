@@ -34,6 +34,10 @@ const S = {
     unreadNotifCount: 0,
     roomBlocks: [],
     unsubRoomBlocks: null,
+    // 홈페이지(웹메이커) 휴일 / 수동 휴일시간 연동
+    webmakerHolidays: [],
+    webmakerHolidayTimes: [],
+    unsubWebmakerBlocks: null,
     // 다중 신청 대기열: S.requests[key] = [요청 객체...] (status='pending'만 담는다)
     requests: {},
     unsubRequests: null,

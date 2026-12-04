@@ -232,9 +232,9 @@ service cloud.firestore {
     }
 
     // 커뮤니티 접속자(presence) — 본인 문서만 쓰기, 로그인 사용자 읽기(접속자 수 표시)
-    match /community_presence/{uid} {
+    match /community_presence/{docId} {
       allow read:  if isSignedIn();
-      allow write: if isSignedIn() && request.auth.uid == uid;
+      allow write: if isSignedIn() && (docId == request.auth.uid || docId.matches('^' + request.auth.uid + '__.*'));
     }
   }
 }

@@ -6,7 +6,7 @@ import { esc, isAdmin, getTeam, formatWeekLabel } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, fetchClientIP } from './ui.js';
 import { loginUser, doLogout, updateHeader, switchLoginTab, handleRegister, handleRecovery1, handleRecovery2, handleRecovery3, handlePasswordChange, handleLoginSubmit, SECURITY_QUESTIONS, migrateLegacyUserToSupabase, configureRegistrationForm } from './auth.js';
 import { initData, clearAllSubscriptions } from './data.js';
-import { initOneSignal } from './push.js';
+import { initOneSignal, logoutOneSignal } from './push.js';
 import { markAllNotifsRead, toggleNotifPanel } from './notifications.js';
 import { renderTable, renderDayTabs, renderTeamSelectors, renderAdminSection, renderSideLogs, setLogFilter, switchDay, closeReservationDetails } from './render.js';
 import { setupLeftNav, setupSideTabs, setupFixedForm, renderLeftNav } from './sidebar.js';
@@ -241,6 +241,7 @@ async function initApp() {
             S.favoriteRooms = [];
             S.roomFilter = 'all';
             resetSimpleModeOnLogout();
+            logoutOneSignal();
             clearAllSubscriptions();
             showModal('login-modal'); // 먼저 로그인 화면을 띄워 빈 화면 방지
             try {

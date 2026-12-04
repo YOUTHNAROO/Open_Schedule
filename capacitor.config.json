@@ -1,0 +1,27 @@
+{
+  "appId": "kr.or.youthnaroo.space",
+  "appName": "유스나루",
+  "webDir": "public",
+  "server": {
+    "androidScheme": "https",
+    "hostname": "space.youthnaroo.or.kr"
+  },
+  "android": {
+    "allowMixedContent": false,
+    "captureInput": true
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1000,
+      "launchAutoHide": true,
+      "backgroundColor": "#FFFFFF",
+      "androidScaleType": "CENTER_INSIDE",
+      "showSpinner": false
+    },
+    "StatusBar": {
+      "overlaysWebView": false,
+      "style": "LIGHT",
+      "backgroundColor": "#FFFFFF"
+    }
+  }
+}

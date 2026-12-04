@@ -31,9 +31,11 @@ function isAdmin() {
 function isSameBookingGroup(a, b) {
     if (!a || !b) return false;
     return (a.teamKey || a.teamId) === (b.teamKey || b.teamId)
+        && (a.teamName || '') === (b.teamName || '')
         && !!a.isFixed === !!b.isFixed
         && (a.userName || '') === (b.userName || '')
         && (a.applicantName || '') === (b.applicantName || '')
+        && (a.sheetColor || '') === (b.sheetColor || '')
         && (a.source || 'internal') === (b.source || 'internal');
 }
 

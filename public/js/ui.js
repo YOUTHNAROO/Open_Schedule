@@ -145,21 +145,35 @@ function buildMergedReservations(dayRaw, dayFixedList) {
     const merged = {};
     dayFixedList.forEach(fs => {
         const hours = expandHourRange(fs.startHour, fs.endHour);
+        const teacher = fs.leaderName || fs.userName || (fs.source === 'google_sheets' ? '' : '고정 일정');
         hours.forEach(h => {
             const key = `${h}-${fs.room}`.replace(/\//g, '_');
             merged[key] = {
                 teamId: fs.teamId,
-                teamKey: fs.teamKey || fs.teamId,
+                teamKey: fs.teamKey || (fs.teamId === 'external' ? `sheet:${fs.teamName}` : fs.teamId),
                 teamName: fs.teamName,
-                userName: '고정 일정',
+                lessonName: fs.teamName,
+                userName: teacher,
+                leaderName: fs.leaderName || teacher,
+                applicantName: fs.source === 'google_sheets' ? (fs.sheetOwner || '구글 시트') : (fs.createdBy || '고정 일정'),
                 userId: 'system',
                 isFixed: true,
-                note: fs.note || ''
+                note: fs.note || '',
+                sheetColor: fs.sheetColor || '',
+                sheetOwner: fs.sheetOwner || '',
+                department: fs.department || '',
+                strikethrough: !!fs.strikethrough,
+                source: fs.source || 'internal',
+                externalPlatform: fs.source === 'google_sheets' ? '구글 시트' : '',
+                isDeptBlock: !!fs.isDeptBlock,
             };
         });
     });
     Object.entries(dayRaw).forEach(([key, val]) => {
-        if (!merged[key]) merged[key] = val;
+        // 빈 바탕색(부서 관리 실) 또는 시트 공통 고정일정 위에 해당 날짜의 특정 예약이 있으면 날짜별 예약을 우선 표시
+        if (!merged[key] || merged[key].isDeptBlock || (merged[key].source === 'google_sheets' && val)) {
+            merged[key] = val;
+        }
     });
     return merged;
 }
@@ -216,7 +230,7 @@ function showConfirm(msg, { title = '확인', okText = '확인', danger = false 
 
 function expandHourRange(startHour, endHour) {
     const si = HOURS.indexOf(startHour);
-    const ei = HOURS.indexOf(endHour);
+    const ei = endHour === '22:00' ? HOURS.length : HOURS.indexOf(endHour);
     if (si < 0 || ei < 0 || ei <= si) return [];
     return HOURS.slice(si, ei);
 }
@@ -226,6 +240,7 @@ async function fetchClientIP() {
         const r = await fetch('https://api.ipify.org?format=json');
         S.clientIP = (await r.json()).ip;
     } catch { S.clientIP = '알 수 없음'; }
+    window.refreshPresenceNow && window.refreshPresenceNow();
 }
 
 
