@@ -13,7 +13,7 @@ export function createEditorPanel(getAdmin, supabase, exit) {
     document.body.classList.add('editing-schedule');
     frame = document.createElement('iframe');
     frame.title = '주간 시간표 편집기';
-    frame.src = './v2/#' + encodeURIComponent(admin.id);
+    frame.src = './v2/';
     document.getElementById('panel-editor').replaceChildren(frame);
   };
   window.addEventListener('message', async (event) => {

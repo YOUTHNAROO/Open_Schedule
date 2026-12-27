@@ -31,6 +31,17 @@ export const platformTools = [
 ];
 export const platformMenus = {
   file: ['open', 'download', 'save', 'print'],
-  context: ['cut', 'copy', 'paste', 'pasteValues', 'clear', 'reset', 'join', 'fill', 'formatClear'],
-  more: ['replace', 'shortcut', 'info'],
+  context: [
+    'commentRequest',
+    'cut',
+    'copy',
+    'paste',
+    'pasteValues',
+    'clear',
+    'reset',
+    'join',
+    'fill',
+    'formatClear',
+  ],
+  more: ['autocomplete', 'replace', 'shortcut', 'info'],
 };

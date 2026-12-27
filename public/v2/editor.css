@@ -921,3 +921,56 @@ footer {
     padding-left: 10px;
   }
 }
+#completions {
+  position: fixed;
+  z-index: 10000;
+  width: min(294px, calc(100vw - 12px));
+  padding: 4px;
+  background: white;
+  color: var(--ink);
+  font: 13px var(--font);
+  border: 1px solid var(--edge);
+  border-radius: 9px;
+  box-shadow: 0 4px 16px #0f172a20;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#completions [role='option'] {
+  height: 36px;
+  padding: 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  cursor: pointer;
+  border-radius: 5px;
+}
+#completions [role='option']:hover {
+  background: var(--strip);
+}
+#completions [aria-selected='true'] {
+  background: var(--selected);
+  color: var(--blue);
+}
+#completions span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+#completions small {
+  flex: none;
+  color: #64748b;
+  font-size: 11px;
+}
+#completions div:first-child small {
+  background: var(--base);
+  border: 1px solid var(--edge);
+  border-radius: 4px;
+  padding: 1px 5px;
+  color: var(--blue);
+}
+@media print {
+  #completions {
+    display: none;
+  }
+}

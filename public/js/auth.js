@@ -604,6 +604,7 @@ async function loginUser(username, password) {
         username: userRow.username,
         displayName: userRow.display_name || userRow.name,
         role: userRow.role,
+        userType: userRow.data?.userType || 'youth',
         allowedTeams: userRow.allowed_teams || [],
         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
         department: (userRow.data && userRow.data.department) || '',
@@ -692,6 +693,7 @@ function updateHeader() {
                 <span>${roleLabel} ${esc(name)}</span>
                 ${isAdmin() ? `<a href="admin.html" class="text-xs text-amber-600 hover:text-amber-800 font-semibold border-l border-amber-200 pl-2 transition-colors">관리</a>` : ''}
             </div>
+            ${S.currentUser.userType === 'staff' ? '<a href="./v2/" class="text-xs whitespace-nowrap text-teal-700 font-bold px-2 py-1.5 rounded-lg bg-teal-50">직원 시간표</a>' : ''}
             <!-- Mobile Avatar -->
             ${S.currentUser.photoUrl
                 ? `<img src="${esc(S.currentUser.photoUrl)}" class="sm:hidden w-8 h-8 rounded-full object-cover border border-white shadow-sm" title="${esc(name)}">`

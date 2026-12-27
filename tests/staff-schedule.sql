@@ -1,0 +1,70 @@
+-- psql -X -v ON_ERROR_STOP=1 -f tests/staff-schedule.sql
+-- Use a new disposable database only. The fixtures must never run in production.
+\set ON_ERROR_STOP on
+do $$ begin
+  if to_regclass('public.app_users') is not null then raise exception 'empty database required'; end if;
+  if not exists(select 1 from pg_roles where rolname='anon') then create role anon; end if;
+  if not exists(select 1 from pg_roles where rolname='authenticated') then create role authenticated; end if;
+  if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role bypassrls; end if;
+end $$;
+create table public.app_users(id text primary key,username text,name text,display_name text,role text,is_active boolean,allowed_teams text[],data jsonb);
+create table public.app_settings(key text,value jsonb);
+create table public.room_blocks(day text,room text,start_hour text,end_hour text,data jsonb);
+create table public.fixed_schedules(day text,room text,start_hour text,end_hour text,data jsonb);
+create table public.reservations(id uuid default gen_random_uuid(),key text,week_id text,day_id text,
+  team_id text,team_name text,team_key text,user_id text,user_name text,room text,hour text,status text,
+  co_team_ids jsonb,is_fixed boolean,note text,comments jsonb,approved_by text,
+  lesson_name text,memo text,sheet_color text,sheet_owner text,updated_by text,
+  department text,dept_mode text,applicant_name text,leader_name text);
+grant select,insert,update on all tables in schema public to service_role;
+\ir ../supabase/migration_reserve_slot.sql
+\ir ../supabase/migration_staff_schedule.sql
+insert into app_users(id,role,is_active,data) values
+('admin','admin',true,'{}'),('student','user',true,'{"userType":"youth"}'),
+('A','user',true,'{"userType":"staff"}'),('B','user',true,'{"userType":"staff"}'),
+('C','user',true,'{"userType":"staff"}'),('inactive','user',false,'{"userType":"staff"}');
+set role service_role;
+do $$
+declare
+  assignment jsonb:='{"room":"체육관","staff":["B"]}';
+  batch jsonb:='{"items":[{"room":"체육관","date":"2027-01-01","hour":"10:00","title":"신청"}]}';
+  a jsonb; b jsonb; result jsonb;
+begin
+  assert not has_function_privilege('anon','public.staff_schedule(text,text,jsonb)','EXECUTE');
+  assert not has_table_privilege('anon','staff_room_requests','INSERT');
+  begin perform staff_schedule('student','state','{}'); raise exception 'youth'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('inactive','state','{}'); raise exception 'inactive'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('A','assign',assignment); raise exception 'admin'; exception when insufficient_privilege then null; end;
+  perform staff_schedule('admin','assign',assignment);
+  a:=staff_schedule('A','submit',batch)->'requests'->0;
+  b:=staff_schedule('C','submit',batch)->'requests'->0;
+  assert a->>'id'<>b->>'id';
+  assert jsonb_array_length(staff_schedule('B','state','{}')->'requests')=2;
+  assert jsonb_array_length(staff_schedule('C','state','{}')->'requests')=1;
+  begin perform staff_schedule('C','approve',a); raise exception 'manager'; exception when insufficient_privilege then null; end;
+  perform staff_schedule('B','approve',a);
+  assert (select count(*) from reservations where week_id='2026-W53' and day_id='fri' and user_id='A')=1;
+  result:=staff_schedule('B','approve',b);
+  assert result ? 'error';
+  assert (select count(*) from staff_room_requests where status='pending')=1;
+  perform staff_schedule('B','reject',b);
+  assert (select count(*) from staff_room_requests where status='rejected')=1;
+  b:=staff_schedule('C','submit',batch)->'requests'->0;
+  select to_jsonb(q) into b from staff_room_requests q where status='pending';
+  perform staff_schedule('C','cancel',b);
+  assert (select count(*) from staff_room_requests where status='cancelled')=1;
+  insert into fixed_schedules values('fri','체육관','11:00','12:00','{}');
+  perform staff_schedule('A','submit',replace(batch::text,'10:00','11:00')::jsonb);
+  select to_jsonb(q) into b from staff_room_requests q where status='pending';
+  assert staff_schedule('B','approve',b) ? 'error';
+  perform staff_schedule('admin','assign','{"room":"체육관","staff":["C"]}');
+  begin perform staff_schedule('B','reject',b); raise exception 'previous manager'; exception when insufficient_privilege then null; end;
+  perform staff_schedule('C','reject',b);
+  insert into room_blocks values('fri','체육관','12:00','13:00','{"allowedTeamId":"__custom__","allowedUserIds":["other"]}');
+  perform staff_schedule('A','submit',replace(batch::text,'10:00','12:00')::jsonb);
+  select to_jsonb(q) into b from staff_room_requests q where status='pending';
+  assert staff_schedule('C','approve',b)->>'error' like '%전용%';
+  insert into app_settings values('webmaker_blocks','{"holidayTimes":[{"room":"체육관","date":"2027-01-01","hour":"12:00"}]}');
+  assert staff_schedule('C','approve',b)->>'error' like '%휴일%';
+  assert (select count(*) from reservations)=1;
+end $$;

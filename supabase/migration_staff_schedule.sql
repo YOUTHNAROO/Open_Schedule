@@ -1,0 +1,151 @@
+-- Apply after migration_reserve_slot.sql. No changes to existing reservations
+-- or the youth request queue. Client roles have no access to staff requests.
+begin;
+create table if not exists public.staff_room_managers (
+  room text not null, staff_id text not null, updated_by text not null,
+  primary key(room,staff_id)
+);
+create table if not exists public.staff_room_requests (
+  id uuid primary key default gen_random_uuid(),
+  room text not null, on_date date not null, hour text not null check(hour ~ '^(09|1[0-9]|2[01]):00$'),
+  applicant_id text not null, applicant text not null, title text not null check(length(title) between 1 and 300),
+  teacher text not null default '', department text not null default '',
+  status text not null default 'pending' check(status in ('pending','approved','rejected','cancelled')),
+  created_at timestamptz not null default now(), decided_at timestamptz, decided_by text
+);
+create index if not exists staff_room_request_slot on public.staff_room_requests(room,on_date,hour,status);
+create index if not exists staff_room_request_applicant on public.staff_room_requests(applicant_id,created_at);
+alter table public.staff_room_managers enable row level security;
+alter table public.staff_room_requests enable row level security;
+revoke all on public.staff_room_managers,public.staff_room_requests from public,anon,authenticated;
+grant select,insert,update,delete on public.staff_room_managers,public.staff_room_requests to service_role;
+
+create or replace function public.staff_schedule(p_uid text,p_action text,p_payload jsonb)
+returns jsonb language plpgsql security invoker set search_path=public,pg_temp as $$
+declare
+  actor public.app_users%rowtype;
+  admin boolean; staff boolean;
+  rooms constant text[]:=array['체육관','건강나루','피아노나루','소리나루','상상나루','생각나루','창의나루','세미나실','키움나루','사랑나루','나루지기','멀티미디어','콤마','콤마 스튜디오','링키','행복나루','동행나루','신나루','빛나루','미디어나루','방송나루','스튜디오M','스튜디오H'];
+  item jsonb; req public.staff_room_requests%rowtype; manager text; target text;
+  wk text; dy text; slot_key text; reservation jsonb; outcome jsonb; monthly jsonb;
+  blocks jsonb;
+  staff_names jsonb; managers jsonb; inbox jsonb; actor_name text;
+begin
+  select * into actor from public.app_users where id=p_uid and is_active is true for share;
+  if not found then raise insufficient_privilege; end if;
+  admin:=coalesce(actor.role in ('admin','superadmin'),false);
+  staff:=coalesce(actor.data->>'userType'='staff',false);
+  actor_name:=coalesce(actor.display_name,actor.name,actor.username,p_uid);
+  if not staff and not (admin and p_action in ('state','assign')) then raise insufficient_privilege; end if;
+  if p_action='assign' then
+    if not admin then raise insufficient_privilege; end if;
+    target:=p_payload->>'room';
+    if target is null or not target=any(rooms) or jsonb_typeof(p_payload->'staff') is distinct from 'array' then
+      raise exception 'invalid assignment';
+    end if;
+    perform pg_advisory_xact_lock(hashtextextended('staff-room:'||target,0));
+    delete from public.staff_room_managers where room=target;
+    for manager in select distinct jsonb_array_elements_text(p_payload->'staff') loop
+      if not exists(select 1 from public.app_users where id=manager and is_active and data->>'userType'='staff') then
+        raise exception 'inactive staff';
+      end if;
+      insert into public.staff_room_managers(room,staff_id,updated_by) values(target,manager,p_uid);
+    end loop;
+    if not exists(select 1 from public.staff_room_managers where room=target)
+       and exists(select 1 from public.staff_room_requests where room=target and status='pending') then
+      raise exception 'pending requests need a manager';
+    end if;
+  elsif p_action='submit' then
+    if jsonb_typeof(p_payload->'items') is distinct from 'array' or jsonb_array_length(p_payload->'items') not between 1 and 256 then
+      raise exception 'invalid batch';
+    end if;
+    -- Lock in stable order, so an assignment cannot disappear during submit.
+    for item in select value from jsonb_array_elements(p_payload->'items') order by value->>'room' loop
+      target:=item->>'room';
+      if target is null or not target=any(rooms) or (item->>'date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then raise exception 'invalid slot'; end if;
+      perform pg_advisory_xact_lock(hashtextextended('staff-room:'||target,0));
+      if not exists(select 1 from public.staff_room_managers m join public.app_users a on a.id=m.staff_id
+        where m.room=target and a.is_active and a.data->>'userType'='staff') then
+        raise exception 'no manager';
+      end if;
+      insert into public.staff_room_requests(room,on_date,hour,title,teacher,applicant_id,applicant,department)
+      values(target,(item->>'date')::date,item->>'hour',btrim(item->>'title'),left(coalesce(item->>'teacher',''),80),
+        p_uid,actor_name,coalesce(actor.data->>'department',''));
+    end loop;
+  elsif p_action in ('approve','reject','cancel') then
+    select * into req from public.staff_room_requests where id=(p_payload->>'id')::uuid for update;
+    if not found or req.status<>'pending' then return jsonb_build_object('error','이미 처리된 신청입니다.'); end if;
+    perform pg_advisory_xact_lock(hashtextextended('staff-room:'||req.room,0));
+    if p_action='cancel' then
+      if req.applicant_id<>p_uid then raise insufficient_privilege; end if;
+    elsif not exists(select 1 from public.staff_room_managers where room=req.room and staff_id=p_uid) then
+      raise insufficient_privilege;
+    end if;
+    if p_action='approve' then
+      wk:=to_char(req.on_date,'IYYY-"W"IW');
+      dy:=(array['mon','tue','wed','thu','fri','sat','sun'])[extract(isodow from req.on_date)::integer];
+      slot_key:=req.hour||'-'||req.room;
+      select value::jsonb->'schedules' into monthly from public.app_settings where key='sheet_month_'||to_char(req.on_date,'YYYY-MM');
+      if exists(select 1 from public.fixed_schedules f where f.day=dy and f.room=req.room
+          and f.start_hour<=req.hour and f.end_hour>req.hour and coalesce(f.data->>'isDeptBlock','false')<>'true'
+          and (coalesce(f.data->>'source','')<>'google_sheets' or coalesce(jsonb_array_length(monthly),0)=0))
+        or exists(select 1 from jsonb_array_elements(monthly) s where s->>'day'=dy and s->>'room'=req.room
+          and s->>'startHour'<=req.hour and s->>'endHour'>req.hour and coalesce(s->>'isDeptBlock','false')<>'true') then
+        return jsonb_build_object('error','고정 일정과 겹칩니다. 신청은 대기 상태로 유지됩니다.');
+      end if;
+      select value::jsonb into blocks from public.app_settings where key='webmaker_blocks';
+      if exists(
+        select 1 from (
+          select value as item from jsonb_array_elements(blocks->'holidays')
+          union all
+          select value from jsonb_array_elements(blocks->'holidayTimes') where value->>'hour'=req.hour
+        ) h where h.item->>'date'=to_char(req.on_date,'YYYY-MM-DD')
+          and replace(h.item->>'room',' ','')=replace(req.room,' ','')
+      ) then
+        return jsonb_build_object('error','홈페이지 휴일 또는 휴일 시간과 겹칩니다.');
+      end if;
+      if exists (
+        select 1 from public.room_blocks b join public.app_users u on u.id=req.applicant_id
+          where b.room=req.room and b.day=dy and b.start_hour<=req.hour and b.end_hour>req.hour
+          and coalesce(u.role,'user') not in ('admin','superadmin')
+          and not coalesce(case when b.data->>'allowedTeamId'='__custom__'
+            then (b.data::jsonb->'allowedUserIds') ? req.applicant_id
+            else to_jsonb(u.allowed_teams) ? (b.data->>'allowedTeamId') end,false)
+      ) then
+        return jsonb_build_object('error','신청자에게 허용되지 않은 전용 교실 시간입니다.');
+      end if;
+      if not exists(select 1 from public.app_users where id=req.applicant_id and is_active and data->>'userType'='staff') then
+        return jsonb_build_object('error','신청 직원 계정이 비활성 상태입니다.');
+      end if;
+      reservation:=jsonb_build_object('week_id',wk,'day_id',dy,'key',slot_key,'room',req.room,'hour',req.hour,
+        'team_id','external','team_key','staff:'||req.applicant_id,'team_name',req.title,'lesson_name',req.title,
+        'user_id',req.applicant_id,'user_name',req.applicant,'applicant_name',req.applicant,'leader_name',coalesce(nullif(req.teacher,''),req.applicant),
+        'status','approved','is_fixed',false,'co_team_ids','[]'::jsonb,'comments','[]'::jsonb,'approved_by',actor_name,
+        'department',req.department,'dept_mode','team','updated_by',p_uid,'note','','sheet_color','','sheet_owner','','memo','');
+      outcome:=public.reserve_slot(reservation);
+      if (outcome->>'ok')::boolean is not true then
+        return jsonb_build_object('error','이미 확정된 예약이 있습니다. 기존 예약과 대기 신청을 유지했습니다.');
+      end if;
+    end if;
+    update public.staff_room_requests set status=case p_action when 'approve' then 'approved' when 'cancel' then 'cancelled' else 'rejected' end,
+      decided_at=now(),decided_by=p_uid where id=req.id;
+  elsif p_action<>'state' then raise exception 'unknown action';
+  end if;
+  select coalesce(jsonb_object_agg(id,coalesce(display_name,name,username,id)),'{}') into staff_names
+    from public.app_users where is_active and data->>'userType'='staff'
+    and (admin or id=p_uid or exists(select 1 from public.staff_room_managers where staff_id=app_users.id));
+  select coalesce(jsonb_object_agg(room,ids),'{}') into managers from (
+    select room,jsonb_agg(staff_id order by staff_id) ids from public.staff_room_managers where staff_names ? staff_id group by room
+  ) m;
+  select coalesce(jsonb_agg(to_jsonb(r) order by r.created_at desc),'[]') into inbox from (
+    select * from public.staff_room_requests q where staff and
+      (applicant_id=p_uid or exists(select 1 from public.staff_room_managers m where m.staff_id=p_uid and m.room=q.room))
+      and (status='pending' or decided_at>now()-interval '30 days')
+  ) r;
+  return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,'managers',managers,'requests',inbox);
+end;
+$$;
+revoke all on function public.staff_schedule(text,text,jsonb) from public,anon,authenticated;
+grant execute on function public.staff_schedule(text,text,jsonb) to service_role;
+notify pgrst,'reload schema';
+commit;

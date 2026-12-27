@@ -1,3 +1,8 @@
+import { ALL_ROOMS, DAYS, HOURS } from '../js/constants.js';
+import { formatIsoDate } from '../js/sheet-parser.js';
+import { setupStaff } from './staff.js';
+import { bookingBlock, practiceSession } from './requests.js';
+import { attachCompletion, buildCandidates } from './autocomplete.js';
 import { platformMenus, platformTools } from './features.js';
 import { icons } from './vendor/icons.js';
 import {
@@ -62,17 +67,191 @@ const input = $('input'),
   dialog = $('dialog'),
   body = $('dialog-body'),
   grid = $('grid');
-const scope = embedded ? location.hash.slice(1) : demo ? 'example' : 'standalone';
-const prefix = 'open-schedule-v2:' + scope + ':';
+const session = window.scheduleSession;
+const scope = demo
+  ? session
+    ? 'example-' + session.initial.actor
+    : 'example'
+  : 'staff-' + session.initial.actor;
+
+const rootPrefix = 'open-schedule-v2:' + scope + ':';
+let prefix = rootPrefix;
+import { archiveReader, delta, withDelta, archiveWeek, weeklyOverrides, applyOverrides } from './archive.js';
+import { monthKey } from './schedule.js';
+const bundled = $('schedule-data')?.textContent.trim();
+let archive = null,
+  weekBase,
+  monthlyPlan,
+  locations;
+function template(id) {
+  const [y, m] = id.split('-').map(Number);
+  return timetable(monthName(new Date(y, m - 1, 1)));
+}
+function localMonth(id) {
+  return withDelta(template(id), stored(prefix + 'month-' + id, true));
+}
+function openMonth(date, redraw = true) {
+  month = new Date(date.getFullYear(), date.getMonth(), 1);
+  const id = monthKey(month),
+    tab = archive?.tabs.find((t) => t.month === id);
+  if (tab) return openArchiveTab(tab.i, redraw);
+  week = getWeekId(month);
+  const s = localMonth(id);
+  book = { monthId: id, title: s.name, sheets: [s], index: 0 };
+  if (redraw) afterSwitch();
+}
+function afterSwitch() {
+  back.length = 0;
+  forward.length = 0;
+  brush = null;
+  persist();
+  render(true);
+  document.body.classList.remove('show-dates');
+}
+function decode(text) {
+  return Uint8Array.from(atob(text), (c) => c.charCodeAt(0));
+}
+function pack(obj) {
+  const data = fflate.zlibSync(fflate.strToU8(JSON.stringify(obj)), { level: 3 });
+  let binary = '';
+  for (let i = 0; i < data.length; i += 16384) binary += String.fromCharCode(...data.subarray(i, i + 16384));
+  return btoa(binary);
+}
+function unpack(text) {
+  return text ? JSON.parse(fflate.strFromU8(fflate.unzlibSync(decode(text)))) : null;
+}
+function stored(k, compressed = false) {
+  try {
+    const v = localStorage.getItem(k);
+    return compressed ? unpack(v) : JSON.parse(v);
+  } catch {
+    return null;
+  }
+}
+function baseTab(i) {
+  if (!archive.cache.has(i)) {
+    if (archive.cache.size > 3) archive.cache.delete(archive.cache.keys().next().value);
+    archive.cache.set(i, archive.readTab(i));
+  }
+  return archive.cache.get(i);
+}
+function archiveTab(i) {
+  return withDelta(baseTab(i), stored(prefix + 'tab-' + i, true));
+}
+function mountArchive(data) {
+  const first = data.tabs.find((t) => t.month && !t.hidden) || data.tabs[0];
+  const sheet = data.readTab(first.i);
+  let signature = 0;
+  for (const n of data.bytes) signature = (Math.imul(signature, 31) + n) >>> 0;
+  prefix = rootPrefix + 'archive-' + signature + ':';
+  archive = { ...data, cache: new Map([[first.i, sheet]]) };
+  const last = stored(prefix + 'view');
+  if (last?.week && last.weekly) {
+    week = last.week;
+    month = new Date(last.month);
+    book = initialWeek(week);
+    book.index = last.index ?? 0;
+  } else if (last?.localMonth) openMonth(new Date(last.month), false);
+  else openArchiveTab(data.tabs[last?.tab]?.i ?? first.i, false);
+}
+function openArchiveTab(i, redraw = true) {
+  const tab = archive.tabs[i],
+    sheet = archiveTab(i);
+  if (tab.month) {
+    const [year, m] = tab.month.split('-').map(Number);
+    month = new Date(year, m - 1, 1);
+    week = getWeekId(month);
+  }
+  book = { tab: i, monthId: tab.month, title: tab.name, sheets: [sheet], index: 0 };
+  if (redraw) afterSwitch();
+}
+function archiveControls() {
+  const dates = $('dates');
+  if (!$('archiveNav')) {
+    const nav = el('div');
+    nav.id = 'archiveNav';
+    dates.insertBefore(nav, $('monthbar'));
+  }
+  const raw = btn('monthInput', '월별 시간표 입력');
+  raw.classList.toggle('active', !!book.monthId);
+  $('archiveNav').replaceChildren(raw);
+  if (archive) {
+    if (!lists['파일'].some((v) => v?.[0] === 'archiveIndex'))
+      lists['파일'].push(
+        null,
+        ['rawDownload', '원본 전체 내려받기', 'file_download'],
+        ['archiveIndex', '전체 시트 목록', 'table_chart'],
+      );
+    const list = btn('archiveIndex', '전체 시트 (' + archive.tabs.length + ')');
+    list.prepend(document.createRange().createContextualFragment(svg('table_chart')));
+    $('archiveNav').prepend(list);
+  }
+  if (book.week) {
+    if (book.fromArchive) $('interval').textContent = '월별 시간표 자동 입력 · 주간 수정 우선';
+    return;
+  }
+  if (book.tab == null) return;
+  const tab = archive.tabs[book.tab];
+  $('interval').textContent =
+    (tab.hidden ? '숨김 시트 · ' : '') + '원본 사본   ·   시트 ' + (tab.i + 1) + ' / ' + archive.tabs.length;
+  const bar = $('daybar');
+  bar.replaceChildren();
+  for (const t of archive.tabs) {
+    if (t.hidden && t.i !== book.tab) continue;
+    const b = btn('rawTab:' + t.i, t.name);
+    if (t.i === book.tab) b.className = 'active';
+    bar.append(b);
+  }
+  bar.classList.add('archives');
+  bar.querySelector('.active')?.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+function archiveIndex() {
+  modal('전체 시트 · ' + archive.tabs.length + '개');
+  const field = el('input');
+  field.placeholder = '연도, 월 또는 시트 이름 검색';
+  const group = el('div');
+  group.className = 'archive-list';
+  body.append(field, group);
+  field.oninput = () => {
+    group.replaceChildren();
+    for (const t of archive.tabs) {
+      if (!t.name.replaceAll(' ', '').includes(field.value.replaceAll(' ', ''))) continue;
+      const b = btn('rawTab:' + t.i, t.name, null, 'line');
+      if (t.hidden) b.append(el('small', '숨김'));
+      if (t.i === book.tab) b.classList.add('active');
+      group.append(b);
+    }
+  };
+  field.oninput();
+  field.focus();
+}
+
 let week = getWeekId(new Date()),
   month = new Date(),
-  key = 'open-schedule-v2-workbook-1';
+  key = rootPrefix + 'general';
 const create = () => ({ title: '제목 없는 스프레드시트', sheets: [blank('시트1')], index: 0 });
 let book = create(),
   saved = true;
 function initialWeek(id) {
-  const sample = demo && id === getWeekId(new Date());
-  return { ...weeklyBook(id, sample), sample };
+  const tabs = [...(archive?.tabs || [])];
+  for (const dt of weekDays(id))
+    for (const offset of [-1, 0, 1]) {
+      const m = monthKey(new Date(dt.getFullYear(), dt.getMonth() + offset, 1));
+      if (!tabs.some((t) => t.month === m) && stored(prefix + 'month-' + m, true))
+        tabs.push({ month: m, i: m });
+    }
+  if (tabs.length)
+    weekBase = archiveWeek(id, tabs, (i) => (typeof i === 'string' ? localMonth(i) : archiveTab(i)));
+  else {
+    const sample = demo && !bundled && id === getWeekId(new Date());
+    weekBase = { ...weeklyBook(id, sample), sample };
+  }
+  const overrides = stored(prefix + 'overrides-' + id, true);
+  if (!overrides) {
+    const legacy = stored(prefix + id, !!archive);
+    if (legacy?.week === id) return legacy;
+  }
+  return applyOverrides(weekBase, overrides);
 }
 if (platform) {
   try {
@@ -82,13 +261,26 @@ if (platform) {
       month = new Date(last.month);
     }
     key = prefix + (last?.imported ? 'import' : week);
-    book = JSON.parse(localStorage.getItem(key)) || initialWeek(week);
+    if (last?.localMonth) openMonth(month, false);
+    else book = (last?.imported && stored(key)) || initialWeek(week);
   } catch {
     saved = false;
     book = initialWeek(week);
     key = prefix + week;
   }
   setupPlatform();
+  if (bundled) mountArchive(archiveReader(decode(bundled)));
+  if (!demo && !embedded) {
+    const params = new URLSearchParams(location.search);
+    const id = params.get('week'),
+      day = DAYS.findIndex((d) => d.id === params.get('day'));
+    if (/^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(id) && day >= 0) {
+      week = id;
+      month = weekDays(id)[day];
+      book = initialWeek(id);
+      book.index = day;
+    }
+  }
 } else {
   try {
     book = JSON.parse(localStorage.getItem(key)) || book;
@@ -113,6 +305,29 @@ const back = [],
 const first = () => addr(sel[0], sel[1]),
   cell = () => sheet().cells[first()] || {};
 const meta = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+function completionCandidates() {
+  let reference;
+  if (archive && (book.week || (book.monthId && book.tab == null))) {
+    const date = book.week ? weekDays(book.week)[book.index] : month;
+    const visible = archive.tabs.filter((t) => t.month && !t.hidden);
+    const source =
+      visible.find((t) => t.month === monthKey(date)) ||
+      visible.sort((a, b) => b.month.localeCompare(a.month))[0];
+    if (source) reference = archiveTab(source.i);
+  }
+  return buildCandidates(book, first(), reference);
+}
+const completion = attachCompletion({
+  grid,
+  formulaBar: input,
+  preference: rootPrefix + 'autocomplete',
+  makeCandidates: completionCandidates,
+  commit(field) {
+    if (field === input) input.blur();
+    else if (ws?.edition) ws.closeEditor(ws.edition[0], true);
+    focusGrid();
+  },
+});
 function notice(text) {
   clearTimeout(toastTimer);
   $('toast').textContent = text;
@@ -129,10 +344,31 @@ function persist() {
       key = prefix + (book.week || 'import');
       localStorage.setItem(
         prefix + 'view',
-        JSON.stringify({ week, month: month.getTime(), imported: !book.week }),
+        JSON.stringify({
+          week,
+          month: month.getTime(),
+          imported: !book.week,
+          localMonth: !!book.monthId && book.tab == null,
+          tab: book.tab,
+          weekly: !!book.week,
+          index: book.index,
+        }),
       );
     }
-    localStorage.setItem(key, JSON.stringify(book));
+    if (archive && book.tab != null) {
+      const changes = delta(baseTab(book.tab), sheet());
+      const k = prefix + 'tab-' + book.tab;
+      if (Object.keys(changes).length) localStorage.setItem(k, pack(changes));
+      else localStorage.removeItem(k);
+    } else if (book.monthId) {
+      localStorage.setItem(prefix + 'month-' + book.monthId, pack(delta(template(book.monthId), sheet())));
+    } else if (platform && book.week && weekBase?.week === book.week) {
+      const changes = weeklyOverrides(weekBase, book);
+      const k = prefix + 'overrides-' + book.week;
+      if (changes.some((d) => Object.keys(d).length)) localStorage.setItem(k, pack(changes));
+      else localStorage.removeItem(k);
+      localStorage.removeItem(key);
+    } else localStorage.setItem(key, JSON.stringify(book));
     saved = true;
   } catch {
     saved = false;
@@ -178,7 +414,7 @@ function history(redo = false) {
   render();
 }
 function focusGrid() {
-  if (dialog.open || !ws) return;
+  if (dialog.open || $('staffDialog')?.open || !ws) return;
   jspreadsheet.current = ws;
   grid.focus({ preventScroll: true });
 }
@@ -214,6 +450,13 @@ function syncSelection() {
           (s.cells[addr(0, b + 1)]?.v || '22:00')
         : '';
   }
+  const slot = locations?.get(start);
+  if (slot && book.monthId) {
+    const day = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' }[slot.dayId];
+    $('location').textContent = [day + '요일', slot.room, slot.hour, slot.department]
+      .filter(Boolean)
+      .join(' · ');
+  }
   address.value = start + (start === end ? '' : ':' + end);
   if (document.activeElement !== input) input.value = cur.v || '';
   for (const key of ['bold', 'italic', 'strike', 'underline']) buttons[key].ariaPressed = String(!!cur[key]);
@@ -240,8 +483,56 @@ function syncSelection() {
     });
   $('stat').textContent = n ? '합계: ' + Number(sum.toFixed(8)) : count > 1 ? '개수: ' + count : '';
 }
+let staffRequests = [];
+function markRequests(rows = staffRequests) {
+  staffRequests = rows;
+  if (!ws) return;
+  for (const td of grid.querySelectorAll('[data-request-count]')) delete td.dataset.requestCount;
+  if (!book.week && !book.monthId) return;
+  const marked = new Map();
+  const date = book.week ? formatIsoDate(weekDays(book.week)[book.index]) : '';
+  for (const row of rows) {
+    if (row.status !== 'pending') continue;
+    let key;
+    if (book.week) {
+      if (date !== row.on_date) continue;
+      const x = ALL_ROOMS.indexOf(row.room) + 1,
+        y = HOURS.indexOf(row.hour) * 2 + 1;
+      if (x < 1 || y < 1) continue;
+      key = mergeKeys(sheet(), [x, y, x, y])[0] || addr(x, y);
+    } else {
+      if (!row.on_date.startsWith(book.monthId + '-')) continue;
+      const day = DAYS[(new Date(row.on_date + 'T12:00:00').getDay() + 6) % 7].id;
+      for (const [k, pos] of locations)
+        if (pos.dayId === day && pos.room === row.room && pos.hour === row.hour) {
+          const [x, y] = coords(k);
+          key = mergeKeys(sheet(), [x, y, x, y])[0] || k;
+          break;
+        }
+    }
+    if (key) marked.set(key, (marked.get(key) || 0) + 1);
+  }
+  for (const [key, n] of marked) {
+    const [x, y] = coords(key);
+    ws.records[y][x].element.dataset.requestCount = n;
+  }
+}
 function paint() {
   read = calculate(book.sheets, FormulaParser);
+  monthlyPlan = null;
+  locations = new Map();
+  if (book.monthId) {
+    monthlyPlan = preview(sheet(), read, (x, y, slot) => locations.set(addr(x, y), slot));
+    const p = monthlyPlan;
+    $('interval').textContent =
+      '자동 입력 · 정규 ' +
+      (p.commonSchedules.length + p.weekendRegular.length) +
+      '건 · 날짜 지정 ' +
+      p.datedReservations.length +
+      '칸 · 부서 관리 ' +
+      p.deptManagedSlots.length +
+      '건';
+  }
   for (const [k, c] of Object.entries(sheet().cells)) {
     const [x, y] = coords(k);
     const td = ws.records[y][x].element;
@@ -257,9 +548,12 @@ function paint() {
     st.fontFamily = c.font || '';
     st.fontSize = c.size ? c.size + 'pt' : '';
     st.textDecoration = [c.strike ? 'line-through' : '', c.underline ? 'underline' : ''].join(' ').trim();
-    st.textAlign = c.align || (typeof value === 'number' ? 'right' : 'left');
+    st.textAlign =
+      book.tab != null && td.colSpan > 10 && c.align === 'center'
+        ? 'left'
+        : c.align || (typeof value === 'number' ? 'right' : 'left');
     st.verticalAlign = c.vertical || (book.week ? 'middle' : 'bottom');
-    st.whiteSpace = c.wrap ? 'pre-wrap' : 'pre';
+    st.whiteSpace = c.wrap || (book.tab != null && c.v?.includes('\n')) ? 'pre-wrap' : 'pre';
     st.overflowWrap = c.wrap ? 'anywhere' : 'normal';
     if (c.border) st.setProperty('--br', c.border === 'all' ? 'inset 0 0 0 1px #333' : 'inset 0 -1px #333');
     if (c.note) {
@@ -267,8 +561,10 @@ function paint() {
       td.title = c.note;
     }
   }
+  if (staffRequests.length) markRequests();
 }
 function render(reset = false) {
+  completion.close();
   refreshing = true;
   const s = sheet();
   const [left, top] = ws && !reset ? [ws.content.scrollLeft, ws.content.scrollTop] : [0, 0];
@@ -313,61 +609,68 @@ function render(reset = false) {
       }
     });
   };
-  [ws] = jspreadsheet(grid, {
-    worksheets: [
-      {
-        data,
-        columns,
-        worksheetName: 'Sheet1',
-        mergeCells: structuredClone(s.merges),
-        wordWrap: true,
-        defaultRowHeight: 21,
-        allowInsertColumn: false,
-        allowInsertRow: false,
-        allowDeleteRow: false,
-        allowDeleteColumn: false,
-        columnSorting: false,
-        columnDrag: false,
-        rowDrag: false,
-        columnResize: true,
-        rowResize: true,
-        secureFormulas: false,
-        tableOverflow: true,
-        tableWidth: '100%',
-        tableHeight: '100%',
-        selectionCopy: true,
+  // Suppress layout during Jspreadsheet's per-merge selections. Monthly
+  // timetables can have more than two thousand spans.
+  grid.hidden = true;
+  try {
+    [ws] = jspreadsheet(grid, {
+      worksheets: [
+        {
+          data,
+          columns,
+          worksheetName: 'Sheet1',
+          mergeCells: structuredClone(s.merges),
+          wordWrap: true,
+          defaultRowHeight: 21,
+          allowInsertColumn: false,
+          allowInsertRow: false,
+          allowDeleteRow: false,
+          allowDeleteColumn: false,
+          columnSorting: false,
+          columnDrag: false,
+          rowDrag: false,
+          columnResize: true,
+          rowResize: true,
+          secureFormulas: false,
+          tableOverflow: true,
+          tableWidth: '100%',
+          tableHeight: '100%',
+          selectionCopy: true,
+        },
+      ],
+      parseHTML: false,
+      parseFormulas: false,
+      tabs: false,
+      toolbar: false,
+      contextMenu: () => false,
+      onselection(inst, x, y, r, b) {
+        if (refreshing || inst !== ws) return;
+        sel = [x, y, r, b].map(Number);
+        syncSelection();
       },
-    ],
-    parseHTML: false,
-    parseFormulas: false,
-    tabs: false,
-    toolbar: false,
-    contextMenu: () => false,
-    onselection(inst, x, y, r, b) {
-      if (refreshing || inst !== ws) return;
-      sel = [x, y, r, b].map(Number);
-      syncSelection();
-    },
-    onafterchanges: changed,
-    onresizecolumn(inst, x, w) {
-      if (!refreshing) change('열 너비 조정', () => (s.widths[x] = parseInt(w)), false);
-    },
-    onresizerow(inst, y, h) {
-      if (!refreshing) change('행 높이 조정', () => (s.heights[y] = parseInt(h)), false);
-    },
-    oncreateeditor(inst, td) {
-      const area = td.querySelector('textarea');
-      if (area) {
-        area.setAttribute('aria-label', '셀 편집');
-        area.addEventListener('input', () => {
-          input.value = area.value;
-        });
-      }
-    },
-    oneditionend() {
-      queueMicrotask(syncSelection);
-    },
-  });
+      onafterchanges: changed,
+      onresizecolumn(inst, x, w) {
+        if (!refreshing) change('열 너비 조정', () => (s.widths[x] = parseInt(w)), false);
+      },
+      onresizerow(inst, y, h) {
+        if (!refreshing) change('행 높이 조정', () => (s.heights[y] = parseInt(h)), false);
+      },
+      oncreateeditor(inst, td) {
+        const area = td.querySelector('textarea');
+        if (area) {
+          area.setAttribute('aria-label', '셀 편집');
+          area.addEventListener('input', () => {
+            input.value = area.value;
+          });
+        }
+      },
+      oneditionend() {
+        queueMicrotask(syncSelection);
+      },
+    });
+  } finally {
+    grid.hidden = false;
+  }
   ws.colgroupContainer.firstChild.width = 45;
   for (const [y, h] of Object.entries(s.heights)) ws.rows[y].element.style.height = h + 'px';
   ws.content.style.boxShadow = 'none';
@@ -375,6 +678,7 @@ function render(reset = false) {
   filter = false;
   ws.table.ariaLabel = s.name;
   ws.table.classList.toggle('weekly', !!book.week);
+  ws.table.classList.toggle('monthly', book.tab != null);
   if (book.week) {
     ws.records.forEach((row, y) =>
       row.forEach(({ element }, x) => {
@@ -464,7 +768,12 @@ function insertText(text, valuesOnly = false) {
   change('붙여넣기', () => paste(s, sel, text, !valuesOnly && clip?.text === text ? clip : null));
 }
 function refreshTabs() {
-  if (platform) return renderDates(month, week, book, saved);
+  if (platform) {
+    $('daybar').classList.remove('archives');
+    renderDates(month, week, book, saved);
+    archiveControls();
+    return;
+  }
   const tabs = $('tabs');
   tabs.replaceChildren();
   book.sheets.forEach((s, i) => {
@@ -528,7 +837,10 @@ function showList(name, anchor) {
       continue;
     }
     const [action, title, ic, shortcut] = item;
-    const b = btn(action, title);
+    const b = btn(
+      action,
+      action === 'autocomplete' ? title + (completion.enabled ? ' 끄기' : ' 켜기') : title,
+    );
     if (ic) b.prepend(document.createRange().createContextualFragment(svg(ic)));
     if (shortcut) b.append(el('small', shortcut));
     popup.append(b);
@@ -673,6 +985,7 @@ const lists = {
     ['trim', '공백 삭제', 'format_clear'],
   ],
   도구: [
+    ['autocomplete', '자동완성', 'keyboard'],
     ['search', '시트에서 찾기', 'search', meta + 'F'],
     ['replace', '찾기 및 바꾸기', 'find_replace'],
     ['goto', '범위로 이동', 'grid_on'],
@@ -806,6 +1119,7 @@ function initTools() {
     );
     lists['파일'] = platformMenus.file.map((id) => actions[id]);
     if (embedded) lists['파일'].unshift(['fromAdmin', '기존 주간 예약 불러오기', 'table_chart']);
+    actions.commentRequest = ['commentRequest', '댓글로 예약 신청', 'add_comment'];
     lists.context = platformMenus.context.map((id) => actions[id]);
     parts.forEach((b) => {
       if (b.dataset.do) buttons[b.dataset.do] = b;
@@ -850,6 +1164,7 @@ function initTools() {
     while (ribbon.lastChild?.classList.contains('sep')) ribbon.lastChild.remove();
     if (platform) {
       const extras = {
+        autocomplete: ['autocomplete', '자동완성', 'keyboard'],
         replace: ['replace', '찾기 및 바꾸기', 'find_replace'],
         shortcut: ['shortcut', '단축키 안내', 'keyboard'],
         info: ['info', '편집기 정보', 'help_outline'],
@@ -911,7 +1226,7 @@ function showPreview() {
     body.append(t);
     return;
   }
-  const data = preview(sheet(), read);
+  const data = monthlyPlan || preview(sheet(), read);
   const entries = [
     ...data.commonSchedules,
     ...data.weekendRegular,
@@ -928,13 +1243,13 @@ function showPreview() {
           '칸 · 부서 관리 ' +
           data.deptManagedSlots.length +
           '건'
-      : '인식된 일정이 없습니다. 확장 프로그램에서 월별 시간표를 추가한 뒤 공간과 시간에 맞춰 입력하세요.',
+      : '해당하는 일정이 없습니다. 월별 시간표의 교실과 시간에 맞춰 입력하세요.',
   );
   if (!entries.length) return;
   const table = el('table'),
     head = el('tr');
   table.append(head);
-  for (const h of ['요일 / 날짜', '시간', '공간', '일정', '부서']) head.append(el('th', h));
+  for (const h of ['요일 / 날짜', '시간', '공간', '일정', '담당자', '부서']) head.append(el('th', h));
   for (const d of entries) {
     const row = el('tr');
     const day = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' }[d.dayId];
@@ -943,6 +1258,7 @@ function showPreview() {
       d.endHour ? d.startHour + ' – ' + d.endHour : d.hour,
       d.room,
       d.teamName,
+      d.teacherName,
       d.department,
     ])
       row.append(el('td', t || ''));
@@ -1062,12 +1378,9 @@ async function download() {
 function visitWeek(id, day = 0) {
   if (week !== id || !book.week) {
     if (!saved && !confirm('현재 초안이 저장되지 않았습니다. 다른 주차로 이동하시겠습니까?')) return;
-    let loaded;
-    try {
-      loaded = JSON.parse(localStorage.getItem(prefix + id));
-    } catch {}
+    const next = initialWeek(id);
     week = id;
-    book = loaded || initialWeek(id);
+    book = next;
     brush = null;
     back.length = 0;
     forward.length = 0;
@@ -1080,6 +1393,11 @@ function visitWeek(id, day = 0) {
 }
 function visitMonth(date) {
   month = new Date(date.getFullYear(), date.getMonth(), 1);
+  if (book.monthId || book.tab != null) {
+    openMonth(month);
+    if (innerWidth <= 930) document.body.classList.add('show-dates');
+    return;
+  }
   const weeks = monthWeeks(month);
   const row =
     weeks.find((w) => w.id === getWeekId(new Date())) ||
@@ -1101,6 +1419,28 @@ function run(id, anchor, tabMenu = false) {
     return value === undefined ? swatches(action, anchor) : style(action, value);
   if (['delRow', 'delCol', 'row', 'column'].includes(id)) return structure(id);
   switch (action) {
+    case 'autocomplete':
+      return notice(completion.toggle() ? '자동완성을 켰습니다.' : '자동완성을 껐습니다.');
+    case 'commentRequest':
+      return workflow?.comment();
+    case 'monthInput':
+      return openMonth(month);
+    case 'rawTab':
+      return openArchiveTab(+value);
+    case 'archiveIndex':
+      return archiveIndex();
+    case 'rawDownload': {
+      const a = el('a');
+      a.download = '유스나루-원본-전체.xlsx';
+      a.href = URL.createObjectURL(
+        new Blob([archive.bytes], {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+        }),
+      );
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      return;
+    }
     case 'backToAdmin':
       return parent.postMessage({ type: 'schedule-editor:close' }, location.origin);
     case 'fromAdmin':
@@ -1159,12 +1499,12 @@ function run(id, anchor, tabMenu = false) {
     case 'info':
       return modal(
         'Open Schedule v2',
-        '유스나루 관리자용 로컬 편집기입니다. 변경사항은 이 브라우저에 저장되며 Google 계정, 드라이브, 운영 예약 시스템과 연결되지 않습니다.\n\n파일 메뉴에서 .xlsx 사본을 내려받을 수 있습니다. 지원하지 않는 서식과 수식이 있을 수 있으니 원본은 따로 보관하세요.\n\nJspreadsheet CE · jSuites · fast-formula-parser · ExcelJS · Material Icons · Roboto',
+        '유스나루 직원용 편집기입니다. 초안은 브라우저에 저장됩니다. 직원 계정에서 신청한 항목만 담당자의 승인을 거쳐 예약됩니다. 체험 모드는 운영 예약에 연결되지 않습니다.\n\n파일 메뉴에서 .xlsx 사본을 내려받을 수 있습니다. 지원하지 않는 서식과 수식이 있을 수 있으니 원본은 따로 보관하세요.\n\nJspreadsheet CE · jSuites · fast-formula-parser · ExcelJS · fflate · Material Icons · Roboto',
       );
     case 'shortcut':
       return modal(
         '단축키 안내',
-        '더블클릭 또는 F2　셀 수정\nEnter / Tab　아래 / 오른쪽 이동\nShift + 방향키　범위 선택\n' +
+        '더블클릭 또는 F2　셀 수정\n자동완성　Tab 첫 후보 입력 · ↑↓ 선택 후 Enter · Esc 닫기\nEnter / Tab　아래 / 오른쪽 이동\nShift + 방향키　범위 선택\n' +
           meta +
           'C / X / V　복사 / 잘라내기 / 붙여넣기\n' +
           meta +
@@ -1428,6 +1768,28 @@ $('open').onchange = async (e) => {
   e.target.value = '';
   if (!file) return;
   try {
+    if (platform && file.size <= 10485760) {
+      const data = archiveReader(new Uint8Array(await file.arrayBuffer()));
+      if (data.tabs.length > 36 || data.tabs.some((t) => t.month)) {
+        ask(
+          '월별 파일 열기',
+          [],
+          () => {
+            mountArchive(data);
+            back.length = 0;
+            forward.length = 0;
+            persist();
+            render(true);
+          },
+          '열기',
+          file.name +
+            ' · 시트 ' +
+            data.tabs.length +
+            '개\n이 기기에서만 열립니다. 다음에 같은 파일을 다시 열면 저장한 수정 사항이 표시됩니다.',
+        );
+        return;
+      }
+    }
     const loaded = await loadFile(file, ExcelJS, platform);
     ask(
       'Excel 파일 열기',
@@ -1459,6 +1821,10 @@ dialog.onclose = () => {
 document.addEventListener(
   'mousedown',
   (e) => {
+    if ($('staffDialog')?.open) {
+      e.stopPropagation();
+      return;
+    }
     if (!popup.contains(e.target) && !e.target.closest('button.open')) menuClose();
     if (!grid.contains(e.target)) {
       e.stopPropagation();
@@ -1504,7 +1870,10 @@ grid.addEventListener('mouseup', () => {
   setTimeout(() => apply('서식 붙여넣기', (c) => ({ ...format, v: c.v, note: c.note })), 0);
 });
 const outside = (e) =>
-  dialog.open || e.target.matches('textarea:not(.jss_textarea),input,select') || ws?.edition;
+  dialog.open ||
+  $('staffDialog')?.open ||
+  e.target.matches('textarea:not(.jss_textarea),input,select') ||
+  ws?.edition;
 for (const type of ['copy', 'cut', 'paste'])
   document.addEventListener(
     type,
@@ -1525,7 +1894,11 @@ for (const type of ['copy', 'cut', 'paste'])
 document.addEventListener(
   'keydown',
   (e) => {
-    if (!ws) return;
+    if ($('staffDialog')?.open) {
+      e.stopPropagation();
+      return;
+    }
+    if (!ws || completion.keydown(e)) return;
     const k = e.key.toLowerCase(),
       cmd = e.ctrlKey || e.metaKey;
     if (e.isComposing || (e.keyCode === 229 && ws.edition)) {
@@ -1650,6 +2023,27 @@ if (platform) {
       );
     });
 }
+let workflow;
 initTools();
+if (platform) {
+  workflow = setupStaff(
+    demo ? practiceSession(prefix + 'practice') : session,
+    (comment) => bookingBlock(book, sel, locations, read, comment),
+    markRequests,
+  );
+  $('staffDialog').onclose = () => {
+    document.body.classList.remove('show-dates');
+    focusGrid();
+  };
+}
 persist();
 render(true);
+if (platform && !demo && !embedded && book.week) {
+  const params = new URLSearchParams(location.search);
+  const x = ALL_ROOMS.indexOf(params.get('room')) + 1,
+    y = Math.max(1, 1 + 2 * HOURS.indexOf(params.get('hour')));
+  if (x && params.get('week') === book.week) {
+    select([x, y, x, y], true);
+    window.history.replaceState(null, '', location.pathname);
+  }
+}

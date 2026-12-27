@@ -179,6 +179,7 @@ async function initApp() {
                         username: userRow.username,
                         displayName: userRow.display_name || userRow.name,
                         role: userRow.role,
+                        userType: userRow.data?.userType || 'youth',
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
                         department: (userRow.data && userRow.data.department) || '',

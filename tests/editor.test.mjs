@@ -143,3 +143,102 @@ test('기본 도구 범위 유지', () => {
   assert.ok(!platformTools.includes('link'));
   assert.deepEqual(platformMenus.file, ['open', 'download', 'save', 'print']);
 });
+
+import { archiveWeek, delta, withDelta, weeklyOverrides, applyOverrides } from '../public/v2/archive.js';
+import { buildCandidates, suggest } from '../public/v2/autocomplete.js';
+import { bookingBlock, expandBookings, practiceSession } from '../public/v2/requests.js';
+
+test('월별 수정과 삭제는 원본과 분리해 복원한다', () => {
+  const base = blank('2026년 11월');
+  base.cells.A1 = { v: '원본' };
+  const next = structuredClone(base);
+  delete next.cells.A1;
+  next.cells.B2 = { v: '수정', note: '메모' };
+  next.merges.B2 = [1, 2];
+  next.widths[1] = 120;
+  assert.deepEqual(withDelta(base, delta(base, next)), next);
+  assert.equal(base.cells.A1.v, '원본');
+});
+test('자동완성은 한글 초성과 같은 열을 지원하며 취소선, 수식, 시간, 머리글은 제외', () => {
+  const book = weeklyBook('2026-W45');
+  Object.assign(book.sheets[0].cells, {
+    B3: { v: '피아노 교실' },
+    C3: { v: '피아노' },
+    D3: { v: '피아노 취소', strike: true },
+    F3: { v: '=SUM(A3)' },
+  });
+  book.sheets[1].cells.C4 = { v: '피아노' };
+  const list = buildCandidates(book, 'B2');
+  assert.equal(list.length, 2);
+  assert.deepEqual(
+    suggest('ㅍㅇㄴ', list).map((c) => c.value),
+    ['피아노 교실', '피아노'],
+  );
+  assert.equal(suggest('교실', list)[0].value, '피아노 교실');
+  assert.equal(suggest('=su', list)[0].value, '=SUM()');
+  assert.deepEqual(suggest('09:', list), []);
+});
+test('월별 시트가 바뀌면 주간 직접 수정만 남기고 다른 셀을 새로 채운다', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { v: '피아노' };
+  const generate = () => archiveWeek('2026-W45', [{ i: 0, month: '2026-11' }], () => s, Parser);
+  const base = generate();
+  assert.equal(base.sheets[0].cells.B2.v, '피아노');
+  const week = structuredClone(base);
+  week.sheets[0].cells.C2 = { v: '직접 입력' };
+  const edits = weeklyOverrides(base, week);
+  s.cells.B3.v = '농구';
+  s.cells.C3 = { v: '축구' };
+  const updated = applyOverrides(generate(), edits);
+  assert.equal(updated.sheets[0].cells.B2.v, '농구');
+  assert.equal(updated.sheets[0].cells.C2.v, '직접 입력');
+  s.cells.B3.strike = true;
+  assert.equal(generate().sheets[0].cells.B2, undefined);
+});
+test('다음달 날짜를 앞 달에 미리 기입한 경우에도 실제 날짜의 주차에 자동 분류', () => {
+  const s = timetable('2026년 12월');
+  s.cells.B3 = { v: '1/8 진로교실 (홍길동)' };
+  const next = archiveWeek('2027-W01', [{ i: 0, month: '2026-12' }], () => s, Parser);
+  assert.equal(next.sheets[4].cells.B2.v, '진로교실\n(홍길동)');
+});
+test('원래 월별 셀 입력법으로 주차, 교실, 여러 시간과 강사를 신청 항목에 자동 입력', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { v: '1·3주 10~12시 미술 (홍길동)' };
+  const book = { monthId: '2026-11', index: 0, sheets: [s] },
+    read = calculate([s], Parser),
+    locations = new Map();
+  preview(s, read, (x, y, pos) => locations.set(addr(x, y), pos));
+  const block = bookingBlock(book, [1, 2, 1, 2], locations, read);
+  const items = expandBookings(block, block.text);
+  assert.equal(items.length, 4);
+  assert.deepEqual(items[0], {
+    date: '2026-11-02',
+    hour: '10:00',
+    room: '체육관',
+    title: '미술',
+    teacher: '홍길동',
+  });
+  assert.equal(items.at(-1).date, '2026-11-16');
+  assert.equal(expandBookings(block, '미술').length, 5);
+  assert.throws(() => expandBookings(block, '11/31 미술'));
+  assert.throws(() => bookingBlock(book, [1, 2, 2, 2], locations, read));
+});
+test('주간 선택 셀을 날짜로 변환하고 중복 신청, 승인, 충돌 보호, 반려 처리', async () => {
+  const book = weeklyBook('2026-W53');
+  const block = bookingBlock(book, [1, 1, 1, 2], new Map(), calculate(book.sheets, Parser));
+  const items = expandBookings(block, '노래 연습');
+  assert.equal(items.length, 1);
+  assert.equal(items[0].date, '2026-12-28');
+  const demo = practiceSession('test');
+  const one = (await demo.call('submit', { items })).requests[0];
+  const two = (await demo.call('submit', { items })).requests[0];
+  await assert.rejects(demo.call('approve', one));
+  await demo.call('switch', { id: 'manager' });
+  await demo.call('approve', one);
+  await assert.rejects(demo.call('approve', two), /확정/);
+  await demo.call('reject', two);
+  assert.deepEqual(
+    (await demo.call('state')).requests.map((r) => r.status),
+    ['rejected', 'approved'],
+  );
+});

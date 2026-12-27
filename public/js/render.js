@@ -603,7 +603,7 @@ function renderTable() {
                         ${userCanBook ? `<span class="text-[8px] ${txtCls} opacity-50 mt-0.5">클릭하여 예약</span>` : ''}
                     </div>`;
                 } else {
-                    const canBook = S.currentUser && S.selectedTeamId;
+                    const canBook = S.currentUser && (S.selectedTeamId || S.currentUser.userType === 'staff');
                     td.innerHTML = `<div onclick="${canBook ? `handleBookClick('${hour}','${room}')` : ''}" class="w-full min-h-[46px] flex items-center justify-center rounded-lg border border-dashed ${canBook ? 'border-slate-200 hover:border-teal-400 hover:bg-teal-50 cursor-pointer' : 'border-slate-100'} transition-all group">
                         ${canBook ? `<span class="text-[9px] group-hover:text-teal-500 flex items-center gap-0.5 font-semibold" style="color:${EMPTY_SLOT_TEXT}"><i data-lucide="plus" class="w-3 h-3"></i> 예약</span>` : ''}
                     </div>`;
@@ -768,7 +768,7 @@ window.openRequestQueueDetails = openRequestQueueDetails;
 
 async function handleBookClick(h, r) {
     if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
-    if (!S.selectedTeamId) { showToast('활동단을 선택해주세요.', 'error'); return; }
+    if (!S.selectedTeamId && S.currentUser?.userType !== 'staff') { showToast('활동단을 선택해주세요.', 'error'); return; }
     const block = getRoomBlock(h, r);
     if (block && !isAdmin()) {
         const isCustomBlock = block.allowedTeamId === '__custom__';

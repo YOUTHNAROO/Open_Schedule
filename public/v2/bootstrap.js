@@ -1,0 +1,66 @@
+import { setupStaff } from './staff.js';
+const gate = document.createElement('section');
+gate.className = 'access-gate';
+gate.textContent = '직원 계정을 확인하고 있습니다.';
+document.body.append(gate);
+function deny(text) {
+  document.body.replaceChildren(gate);
+  gate.textContent = text;
+  const link = document.createElement('a');
+  link.href = '../';
+  link.target = '_top';
+  link.textContent = '예약 홈으로 돌아가기';
+  gate.append(document.createElement('p'), link);
+  document.body.hidden = false;
+}
+async function start() {
+  const { auth, onAuthStateChanged } = await import('../js/firebase.js');
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) return deny('직원 계정으로 로그인한 뒤 열어 주세요.');
+  let requiresStaff = false;
+  const call = async (action, payload = {}) => {
+    if (auth.currentUser?.uid !== user.uid) throw Error('다시 로그인해 주세요.');
+    const response = await fetch(window.ENV.SUPABASE_URL + '/functions/v1/staff-schedule', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: window.ENV.SUPABASE_ANON_KEY },
+      body: JSON.stringify({ action, payload, idToken: await user.getIdToken() }),
+    });
+    if (response.status === 403 || response.status === 401) {
+      deny('활성 직원 계정만 시간표를 사용할 수 있습니다.');
+      throw Error('직원 권한을 확인하세요.');
+    }
+    if (!response.ok) throw Error('신청 상태와 담당자 설정을 확인한 뒤 다시 시도하세요.');
+    const data = await response.json();
+    if (data.error) throw Error(data.error);
+    if (requiresStaff && !data.staff) {
+      location.replace('../');
+      throw Error('직원 권한을 확인하세요.');
+    }
+    if (data.actor !== user.uid) throw Error('계정을 확인하세요.');
+    return data;
+  };
+  const initial = await call('state');
+  onAuthStateChanged(auth, (account) => {
+    if (account?.uid !== user.uid) location.replace('../');
+  });
+  const session = { initial, call };
+  if (!initial.staff) {
+    deny('교실 담당자 관리');
+    if (initial.admin) setupStaff(session);
+    return;
+  }
+  requiresStaff = true;
+  gate.remove();
+  window.scheduleSession = session;
+  document.body.hidden = false;
+  await import('./editor.js');
+}
+start().catch((e) => {
+  if (!gate.querySelector('a'))
+    deny(
+      e.message === '직원 권한을 확인하세요.'
+        ? e.message
+        : '직원 시간표 연결을 확인하세요. 관리자에게 문의해 주세요.',
+    );
+});

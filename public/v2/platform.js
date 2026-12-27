@@ -119,7 +119,7 @@ export function renderDates(month, week, book, saved) {
     const iso = getWeekId(date);
     const b = button('date:' + date.getTime(), monthName(date) + ' ' + date.getDate() + '일', date.getDate());
     b.classList.toggle('other', month.getMonth() !== date.getMonth());
-    b.classList.toggle('week', iso === week);
+    b.classList.toggle('week', !!book.week && iso === week);
     b.classList.toggle('today', date.toDateString() === now.toDateString());
     b.classList.toggle('active', date.toDateString() === day?.toDateString());
     cal.append(b);
@@ -147,6 +147,7 @@ export function renderDates(month, week, book, saved) {
 }
 export function statusText(book, saved) {
   $('save-status').textContent =
-    (book.sample ? '예시 · ' : '') + (saved ? '이 기기에 저장됨' : '기기 저장 실패');
+    (book.sample ? '예시 · ' : book.tab != null ? '원본 사본 · ' : '') +
+    (saved ? '이 기기에 저장됨' : '기기 저장 실패');
   $('save-status').classList.toggle('failed', !saved);
 }

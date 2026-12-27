@@ -686,7 +686,7 @@ export function parseCellContentAdvanced(rawText, ctx) {
  *  - deptManagedSlots: 텍스트는 비어있으나 바탕색이 지정된 부서 관리 실 슬롯
  *  - colorSummary: 시트에서 발견된 바탕색별 통계
  */
-export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLines = [], colorMap = null }) {
+export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLines = [], colorMap = null, onSlot = null }) {
   const { year: baseYear, month: baseMonth } = parseTabYearMonth(sheetName);
 
   const rawCommonBySlot = new Map();       // `${dayId}|${room}|${hour}` -> item
@@ -739,6 +739,8 @@ export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLine
       const isStrike = Boolean(fontLines[r] && fontLines[r][c] === 'line-through');
       const deptInfo = resolveDepartmentByColor(sheetColor, room, colorMap);
 
+      // The v2 editor can show the same inferred fields before publishing.
+      onSlot?.(c, r, { dayId: currentDayId, room, hour: hourSlot, department: deptInfo.dept });
       if (sheetColor) {
         if (!colorCounts.has(sheetColor)) {
           colorCounts.set(sheetColor, { hex: sheetColor, count: 0, rooms: new Set(), deptInfo });

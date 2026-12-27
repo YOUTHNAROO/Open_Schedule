@@ -239,7 +239,7 @@ export function timetable(name = monthName(), sample = false) {
   }
   return sheet;
 }
-export function preview(sheet, read) {
+export function preview(sheet, read, onSlot) {
   const values = [],
     backgrounds = [],
     fontLines = [];
@@ -252,5 +252,5 @@ export function preview(sheet, read) {
     backgrounds.push(row.map((c) => c?.fill || ''));
     fontLines.push(row.map((c) => (c?.strike ? 'line-through' : '')));
   }
-  return parseSheetMatrix({ sheetName: sheet.name, values, backgrounds, fontLines });
+  return parseSheetMatrix({ sheetName: sheet.name, values, backgrounds, fontLines, onSlot });
 }

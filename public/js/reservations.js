@@ -326,7 +326,14 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
     });
 }
 
+// Staff requests are always reviewed by the assigned room staff, regardless
+// of the separate youth team's first-come/approval setting.
+function openStaffSchedule(hour, room) {
+    const query = new URLSearchParams({ week: S.currentWeekId, day: S.activeDay, room: room || '', hour: hour || '' });
+    window.location.assign('./v2/?' + query);
+}
 async function makeReservation(hour, room) {
+    if (S.currentUser?.userType === 'staff') return openStaffSchedule(hour, room);
     if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
     if (!S.selectedTeamId) { showToast('활동단을 선택해주세요.', 'error'); return; }
     const key = `${hour}-${room}`.replace(/\//g, '_');
@@ -711,6 +718,7 @@ async function notifyTeamLead(teamId, actionLabel, detail) {
 
 // ==================== RANGE RESERVATION ====================
 async function showRangeReserveModal(preHour = null, preRoom = null) {
+    if (S.currentUser?.userType === 'staff') return openStaffSchedule(preHour, preRoom);
     if (!S.currentUser) return;
     const data = await openBookingModal({ isRange: true, preHour, preRoom });
     if (!data) return;

@@ -180,7 +180,7 @@ function renderSimpleStep2() {
 
 function canBookSimpleSlot(hour, room) {
     if (!S.currentUser) return false;
-    if (!S.selectedTeamId) return false;
+    if (!S.selectedTeamId && S.currentUser?.userType !== 'staff') return false;
     const wmBlock = getWebmakerBlock(hour, room);
     if (wmBlock && !isAdmin()) return false;
     const block = getRoomBlock(hour, room);
@@ -208,7 +208,7 @@ function renderSimpleStep3() {
     if (rangeBtn) {
         rangeBtn.onclick = async () => {
             if (!S.currentUser) { showToast('로그인이 필요합니다.', 'error'); return; }
-            if (!S.selectedTeamId) { showToast('활동단을 먼저 선택하세요.', 'error'); return; }
+            if (!S.selectedTeamId && S.currentUser?.userType !== 'staff') { showToast('활동단을 먼저 선택하세요.', 'error'); return; }
             showRangeReserveModal(null, S.simpleRoom);
         };
     }
@@ -217,7 +217,7 @@ function renderSimpleStep3() {
         c.innerHTML = `<div class="text-center py-10 text-slate-400 text-sm">로그인 후 예약할 수 있습니다.</div>`;
         return;
     }
-    if (!S.selectedTeamId) {
+    if (!S.selectedTeamId && S.currentUser?.userType !== 'staff') {
         c.innerHTML = `<div class="text-center py-10 text-slate-400">
             <p class="text-sm font-bold text-slate-500 mb-2">활동단을 먼저 선택하세요</p>
             <button type="button" id="simple-pick-team" class="text-xs font-bold text-teal-600 bg-teal-50 border border-teal-200 px-3 py-1.5 rounded-lg">활동단 선택</button>
