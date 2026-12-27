@@ -3,7 +3,9 @@ import { pageId, same, rebasePage } from './live-model.js';
 import { saveArchive } from './save-archive.js';
 import { editingMenu, shortcutFor, stamp } from './sheet-commands.js';
 import { extendRange, fillEdge, fillInput, rangeStats, visibleAnchors } from './ranges.js';
-import { installGestures } from './gestures.js';
+import { installGestures, positionHandle } from './gestures.js';
+import { clearAutomaticFill, colorEdits } from './activity.js';
+import { applyBookingDrag, interval, planBookingDrag } from './booking-range.js';
 import { createDiscussion } from './discussion.js';
 import { installFind, findInWorkbook } from './find.js';
 import { toTable, fromTable, transpose } from './clipboard.js';
@@ -360,7 +362,7 @@ const back = [],
 const first = () => addr(sel[0], sel[1]),
   cell = () => sheet().cells[first()] || {};
 const meta = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
-function completionCandidates() {
+function referenceSheet() {
   let reference;
   if (archive && (book.week || (book.monthId && book.tab == null))) {
     const date = book.week ? weekDays(book.week)[book.index] : month;
@@ -370,7 +372,10 @@ function completionCandidates() {
       visible.sort((a, b) => b.month.localeCompare(a.month))[0];
     if (source) reference = archiveTab(source.i);
   }
-  return buildCandidates(book, first(), reference);
+  return reference;
+}
+function completionCandidates() {
+  return buildCandidates(book, first(), referenceSheet());
 }
 const completion = attachCompletion({
   grid,
@@ -383,11 +388,21 @@ const completion = attachCompletion({
     focusGrid();
   },
 });
-function notice(text) {
+function notice(text, review) {
   clearTimeout(toastTimer);
-  $('toast').textContent = text;
-  $('toast').hidden = false;
-  toastTimer = setTimeout(() => ($('toast').hidden = true), 3800);
+  const toast = $('toast');
+  toast.textContent = text;
+  if (review) {
+    const check = el('button', '신청 시간 확인');
+    check.type = 'button';
+    check.onclick = () => {
+      toast.hidden = true;
+      review();
+    };
+    toast.append(check);
+  }
+  toast.hidden = false;
+  toastTimer = setTimeout(() => (toast.hidden = true), review ? 7500 : 3800);
 }
 function persist(before) {
   if (live?.active) {
@@ -454,8 +469,13 @@ function persist(before) {
 }
 function change(label, mutate, redraw = true) {
   const before = JSON.stringify(book);
+  const current = sheet(),
+    selection = [...sel];
+  const previous = book.week || book.monthId ? JSON.parse(before) : null;
   try {
     mutate();
+    if (previous && sheet() === current)
+      colorEdits(book, previous.sheets[previous.index].cells, locations, referenceSheet);
   } catch (err) {
     book = JSON.parse(before);
     render();
@@ -463,11 +483,11 @@ function change(label, mutate, redraw = true) {
     return;
   }
   if (before === JSON.stringify(book)) return;
-  back.push({ label, before, sel: [...sel], time: new Date() });
+  back.push({ label, before, sel: selection, time: new Date() });
   while (back.length > 60 || (back.reduce((n, h) => n + h.before.length, 0) > 12000000 && back.length > 1))
     back.shift();
   forward.length = 0;
-  persist(live?.active ? JSON.parse(before) : null);
+  persist(live?.active ? previous ?? JSON.parse(before) : null);
   if (redraw) render();
   else {
     paint();
@@ -512,6 +532,7 @@ function syncSelection() {
     cur = cell();
   const start = addr(x, y),
     end = addr(r, b);
+  if ($('toast').firstElementChild) $('toast').hidden = true;
   input.readOnly = isHeader(book, x, y);
   if (platform) {
     const s = sheet();
@@ -527,10 +548,12 @@ function syncSelection() {
   const slot = locations?.get(start);
   if (slot && book.monthId) {
     const day = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' }[slot.dayId];
-    $('location').textContent = [day + '요일', slot.room, slot.hour, slot.department]
+    const time = interval(book, locations, sel);
+    $('location').textContent = [day + '요일', slot.room, time?.label || slot.hour, slot.department]
       .filter(Boolean)
       .join(' · ');
   }
+  positionHandle(ws, sel, zoom, !!(slot || (book.week && x && y)));
   address.value = start + (start === end ? '' : ':' + end);
   if (document.activeElement !== input) input.value = cur.v || '';
   for (const key of ['bold', 'italic', 'strike', 'underline']) buttons[key].ariaPressed = String(!!cur[key]);
@@ -675,6 +698,10 @@ function render(reset = false) {
           if (+td.dataset.x !== +x || +td.dataset.y !== +y) continue;
           if (isHeader(book, +x, +y)) continue;
           const k = addr(+x, +y);
+          if (s.cells[k]?.autoFill) {
+            td.style.backgroundColor = '';
+            if (s.cells[k].autoInk) td.style.color = '';
+          }
           setCell(s, k, { ...s.cells[k], v: String(value ?? '') });
         }
       },
@@ -792,7 +819,11 @@ const toggle = (prop) => {
   const next = !cell()[prop];
   apply('서식 변경', (c) => ({ ...c, [prop]: next }));
 };
-const style = (prop, value) => apply('서식 변경', (c) => ({ ...c, [prop]: value }));
+const style = (prop, value) => apply('서식 변경', (c) => {
+  if (prop === 'fill') clearAutomaticFill(c);
+  if (prop === 'color') delete c.autoInk;
+  return { ...c, [prop]: value };
+});
 function source() {
   visibleAnchors(sheet(), sel);
   const cells = {},
@@ -1493,9 +1524,32 @@ installGestures({
   selection: () => sel,
   sheet,
   dismiss: () => completion.close(),
-  extend({ from, target, vertical, all }, auto) {
+  commit() {
+    if (document.activeElement === input) input.blur();
+    else if (ws.edition) ws.closeEditor(ws.edition[0], true);
+  },
+  preview(drag) {
+    return planBookingDrag(book, locations, drag);
+  },
+  extend(drag, auto) {
+    const { from, target, vertical, all } = drag;
     if (isHeader(book, ...from) || isHeader(book, ...target))
       return notice('시간과 공간 이름은 고정되어 있습니다.');
+    let plan;
+    try {
+      plan = auto && planBookingDrag(book, locations, drag);
+    } catch (err) {
+      return notice(err.message);
+    }
+    if (plan) {
+      change('예약 시간 연장', () => {
+        applyBookingDrag(sheet(), plan);
+        sel = plan.rect;
+      });
+      if (workflow && same(sel, plan.rect))
+        notice(plan.room + ' · ' + plan.label, workflow.review);
+      return;
+    }
     change('자동 채우기', () => {
       extendRange(sheet(), from, target, vertical, auto);
       sel = all;
@@ -1790,6 +1844,7 @@ function run(id, anchor, tabMenu = false) {
     case 'shortcut':
       return modal(
         '단축키 안내',
+        '활동 셀의 오른쪽 아래 점을 아래로 끌어 예약 시간을 늘리고, 예약 신청을 눌러 확인하세요.\n' +
         '더블클릭 또는 F2　셀 수정\n자동완성　Tab 첫 후보 입력 · ↑↓ 선택 후 Enter · Esc 닫기\nEnter / Tab　아래 / 오른쪽 이동\nShift + 방향키　범위 선택\n' +
           meta +
           'C / X / V　복사 / 잘라내기 / 붙여넣기\n' +

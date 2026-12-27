@@ -1159,3 +1159,60 @@ footer {
 #dialog-body .sheet-discussion textarea {
   resize: vertical;
 }
+
+/* Keep the grip centred on the selection at every grid zoom level. */
+.jss_corner:not([style*="-2000px"]) {
+  top: var(--handle-y) !important;
+  left: var(--handle-x) !important;
+  width: var(--handle-size);
+  height: var(--handle-size);
+  transform: translate(-50%, -50%);
+  touch-action: none;
+}
+.jss_corner::after {
+  content: '';
+  position: absolute;
+  inset: -3px;
+}
+@media (pointer: coarse) {
+  .jss_corner::after {
+    inset: -9px;
+  }
+}
+.time-hint {
+  position: fixed;
+  z-index: 20;
+  pointer-events: none;
+  max-width: min(330px, 90vw);
+  padding: 7px 11px;
+  color: #fff;
+  background: #075e55;
+  border-radius: 6px;
+  box-shadow: 0 2px 6px #0f172a2b;
+  font: 600 12px/1.45 var(--font);
+  font-variant-numeric: tabular-nums;
+  word-break: keep-all;
+}
+.time-hint.blocked {
+  background: #9e3025;
+}
+.range-outline.blocked {
+  border-color: #ba382b;
+  background: #ba382b11;
+}
+@media print {
+  .time-hint { display: none; }
+}
+
+#toast button {
+  margin-left: 14px;
+  border-radius: 4px;
+  padding: 6px 9px;
+  font-weight: 600;
+  color: #bdf7ea;
+  background: #ffffff12;
+}
+#toast button:hover,
+#toast button:focus-visible {
+  background: #ffffff26;
+}

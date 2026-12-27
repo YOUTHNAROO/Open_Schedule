@@ -307,7 +307,7 @@ export function extractTeacherAndTitle(rawBlock) {
 /**
  * 블록 텍스트에서 시간 범위 추출 ("10~13시", "13시~15시", "10:00~13:00", "9:30~12:00", "14~16", "13시~", "16시-18시")
  */
-function extractTimeRange(text, fallbackHours) {
+export function extractTimeRange(text, fallbackHours) {
   let working = text;
   let startH = null;
   let endH = null;
@@ -374,7 +374,7 @@ function extractTimeRange(text, fallbackHours) {
       working = working.replace(matched, ' ');
     }
   }
-  return { hours, cleanedText: working, timeNote };
+  return { hours, cleanedText: working, timeNote, matched };
 }
 
 /**

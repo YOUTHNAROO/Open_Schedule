@@ -6,6 +6,7 @@ import {
   DAY_INDEX_TO_ID,
 } from '../js/sheet-parser.js';
 import { addr, bounds, each } from './model.js';
+import { interval } from './booking-range.js';
 import { weekDays } from './schedule.js';
 
 // A selection identifies a single booking block, not an entire imported
@@ -40,6 +41,7 @@ export function bookingBlock(book, selection, locations, read, comment = false) 
     baseMonth,
     room: info.room,
     dayId: info.dayId,
+    interval: interval(book, locations, rect)?.label,
     fallbackHours: [...slots],
     sheetColor: cell.fill || '',
     deptInfo: resolveDepartmentByColor(cell.fill, info.room),

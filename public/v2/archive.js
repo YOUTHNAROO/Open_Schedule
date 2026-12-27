@@ -1,5 +1,6 @@
 // Large monthly XLSX files stay compressed at rest. Only the selected tab
 // is converted to editor cells. Private workbook bytes are never in the repo.
+import { activityColor } from './activity.js';
 import { addr, coords, blank, each, bounds, preview, calculate, mergeKeys } from './model.js';
 import { weeklyBook, weekDays, monthKey, ALL_ROOMS, DAYS } from './schedule.js';
 import { HOURS } from '../js/constants.js';
@@ -253,7 +254,8 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       slots.set(k, {
         type,
         titles: new Set([title]),
-        fill: row.sheetColor || '#e0f2fe',
+        fill: row.sheetColor || activityColor(row.teamName) || '#e0f2fe',
+        autoFill: !row.sheetColor,
         department: row.department,
       });
     };
@@ -266,7 +268,7 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       for (const row of data.datedReservations) {
         if (row.dateIso === formatIsoDate(date)) add(row, row.hour, data === parsed ? 3 : 2);
       }
-    for (const [k, { titles, fill, department }] of slots) {
+    for (const [k, { titles, fill, department, autoFill }] of slots) {
       matched = true;
       const [r, g, b] = fill
         .slice(1)
@@ -274,7 +276,11 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
         .map((v) => parseInt(v, 16));
       s.cells[k] = { v: [...titles].join('\n'), fill, align: 'center', vertical: 'middle', wrap: true };
       if (department) s.cells[k].note = department;
-      if (0.299 * r + 0.587 * g + 0.114 * b < 135) s.cells[k].color = '#ffffff';
+      if (autoFill) s.cells[k].autoFill = true;
+      if (0.299 * r + 0.587 * g + 0.114 * b < 135) {
+        s.cells[k].color = '#ffffff';
+        if (autoFill) s.cells[k].autoInk = true;
+      }
       s.merges[k] = [1, 2];
     }
   }

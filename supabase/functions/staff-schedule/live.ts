@@ -16,6 +16,8 @@ function validCell(c: unknown) {
       case "v":
       case "note":
         return typeof v === "string" && v.length <= 50000;
+      case "autoFill":
+      case "autoInk":
       case "bold":
       case "italic":
       case "wrap":

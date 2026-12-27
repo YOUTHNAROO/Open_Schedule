@@ -47,7 +47,9 @@ export function merge(sheet, rect) {
   sheet.merges[id] = [r - x + 1, b - y + 1];
 }
 export function unmerge(sheet, key) {
-  const { v, ...style } = sheet.cells[key] || {};
+  const { v, autoFill, autoInk, ...style } = sheet.cells[key] || {};
+  if (autoFill) delete style.fill;
+  if (autoInk) delete style.color;
   each(bounds(key, sheet.merges[key]), (k) => {
     if (k !== key && !sheet.cells[k]) setCell(sheet, k, style);
   });

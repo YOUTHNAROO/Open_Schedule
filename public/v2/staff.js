@@ -186,8 +186,8 @@ export function setupStaff(session, getBlock, updateMarkers) {
             { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' }[block.dayId] +
             '요일') +
         ' · ' +
-        block.fallbackHours.join(', ') +
-        ' 기준으로 1시간씩 신청합니다.',
+        (block.interval || block.fallbackHours.join(', ')) +
+        ' 선택 · 포함된 시간은 1시간 단위로 신청합니다.',
     );
     const group = make('div', null, 'staff-list');
     const submit = control(
@@ -281,6 +281,7 @@ export function setupStaff(session, getBlock, updateMarkers) {
   refresh();
   return {
     identity: () => ({ uid: state.actor, name: state.name || state.people?.[state.actor] || '직원' }),
+    review: () => open(apply),
     comment: () => open(() => apply(true)),
   };
 }
