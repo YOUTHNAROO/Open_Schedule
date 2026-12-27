@@ -1,6 +1,27 @@
 -- Apply after migration_reserve_slot.sql. No changes to existing reservations
 -- or the youth request queue. Client roles have no access to staff requests.
 begin;
+-- The legacy client is allowed to write profiles. Only a trusted deployment
+-- or an existing staff administrator may grant access to staff documents.
+create table if not exists public.staff_schedule_access (
+  user_id text primary key,
+  staff boolean not null default false,
+  admin boolean not null default false,
+  updated_by text not null,
+  updated_at timestamptz not null default now()
+);
+alter table public.staff_schedule_access enable row level security;
+revoke all on public.staff_schedule_access from public,anon,authenticated;
+grant select,insert,update on public.staff_schedule_access to service_role;
+
+create or replace function public.staff_schedule_enabled(p_id text)
+returns boolean language sql stable security invoker set search_path=public,pg_temp as $$
+  select exists(select 1 from public.staff_schedule_access a join public.app_users u on a.user_id=u.id
+    where a.user_id=p_id and a.staff and u.is_active and u.data->>'userType'='staff');
+$$;
+revoke all on function public.staff_schedule_enabled(text) from public,anon,authenticated;
+grant execute on function public.staff_schedule_enabled(text) to service_role;
+
 create table if not exists public.staff_room_managers (
   room text not null, staff_id text not null, updated_by text not null,
   primary key(room,staff_id)
@@ -55,7 +76,7 @@ declare
   wk text; dy text; slot_key text; reservation jsonb; outcome jsonb; monthly jsonb;
   blocks jsonb;
   doc_key text; cell_key text; message text;
-  staff_names jsonb; managers jsonb; inbox jsonb; actor_name text;
+  staff_names jsonb; managers jsonb; inbox jsonb; actor_name text; access_list jsonb;
 begin
   if p_action='layout' then
     if coalesce(p_payload->>'layout','') not in ('classic','sheet') then
@@ -63,14 +84,15 @@ begin
     end if;
     update public.app_users
       set data=jsonb_set(data,'{staffLayout}',to_jsonb(p_payload->>'layout'),true)
-      where id=p_uid and is_active is true and data->>'userType'='staff';
+      where id=p_uid and public.staff_schedule_enabled(p_uid);
     if not found then raise insufficient_privilege; end if;
     return jsonb_build_object('actor',p_uid,'staff',true,'layout',p_payload->>'layout');
   end if;
   select * into actor from public.app_users where id=p_uid and is_active is true for share;
   if not found then raise insufficient_privilege; end if;
-  admin:=coalesce(actor.role in ('admin','superadmin'),false);
-  staff:=coalesce(actor.data->>'userType'='staff',false);
+  admin:=coalesce(actor.role in ('admin','superadmin'),false) and exists(
+    select 1 from public.staff_schedule_access a where a.user_id=p_uid and a.admin);
+  staff:=public.staff_schedule_enabled(p_uid);
   actor_name:=coalesce(actor.display_name,actor.name,actor.username,p_uid);
   if not staff and not (admin and p_action in ('state','assign')) then raise insufficient_privilege; end if;
   if p_action='workbookRead' then
@@ -118,16 +140,35 @@ begin
       from public.staff_cell_discussions where sheet_key=doc_key;
     return jsonb_build_object('actor',p_uid,'staff',staff,'threads',inbox);
   end if;
-  if p_action='assign' then
+  if p_action='staffAccess' then
+    if not admin or not staff then raise insufficient_privilege; end if;
+    target:=p_payload->>'id';
+    if target is null or target=p_uid or jsonb_typeof(p_payload->'enabled') is distinct from 'boolean'
+       or not exists(select 1 from public.app_users where id=target and is_active and data->>'userType'='staff') then
+      raise exception 'invalid staff account';
+    end if;
+    perform pg_advisory_xact_lock(hashtextextended('staff-access',0));
+    if exists(select 1 from public.staff_schedule_access a where a.user_id=target and a.admin) then
+      return jsonb_build_object('error','시트 관리자 권한은 서버에서 관리합니다.');
+    end if;
+    if not (p_payload->>'enabled')::boolean and exists(
+      select 1 from public.staff_room_managers where staff_id=target) then
+      return jsonb_build_object('error','담당 교실을 다른 직원에게 먼저 배정하세요.');
+    end if;
+    insert into public.staff_schedule_access(user_id,staff,updated_by)
+      values(target,(p_payload->>'enabled')::boolean,p_uid)
+      on conflict(user_id) do update set staff=excluded.staff,updated_by=p_uid,updated_at=now();
+  elsif p_action='assign' then
     if not admin then raise insufficient_privilege; end if;
     target:=p_payload->>'room';
     if target is null or not target=any(rooms) or jsonb_typeof(p_payload->'staff') is distinct from 'array' then
       raise exception 'invalid assignment';
     end if;
+    perform pg_advisory_xact_lock(hashtextextended('staff-access',0));
     perform pg_advisory_xact_lock(hashtextextended('staff-room:'||target,0));
     delete from public.staff_room_managers where room=target;
     for manager in select distinct jsonb_array_elements_text(p_payload->'staff') loop
-      if not exists(select 1 from public.app_users where id=manager and is_active and data->>'userType'='staff') then
+      if not public.staff_schedule_enabled(manager) then
         raise exception 'inactive staff';
       end if;
       insert into public.staff_room_managers(room,staff_id,updated_by) values(target,manager,p_uid);
@@ -145,8 +186,8 @@ begin
       target:=item->>'room';
       if target is null or not target=any(rooms) or (item->>'date') !~ '^[0-9]{4}-[0-9]{2}-[0-9]{2}$' then raise exception 'invalid slot'; end if;
       perform pg_advisory_xact_lock(hashtextextended('staff-room:'||target,0));
-      if not exists(select 1 from public.staff_room_managers m join public.app_users a on a.id=m.staff_id
-        where m.room=target and a.is_active and a.data->>'userType'='staff') then
+      if not exists(select 1 from public.staff_room_managers m
+        where m.room=target and public.staff_schedule_enabled(m.staff_id)) then
         raise exception 'no manager';
       end if;
       insert into public.staff_room_requests(room,on_date,hour,title,teacher,applicant_id,applicant,department)
@@ -195,7 +236,7 @@ begin
       ) then
         return jsonb_build_object('error','신청자에게 허용되지 않은 전용 교실 시간입니다.');
       end if;
-      if not exists(select 1 from public.app_users where id=req.applicant_id and is_active and data->>'userType'='staff') then
+      if not public.staff_schedule_enabled(req.applicant_id) then
         return jsonb_build_object('error','신청 직원 계정이 비활성 상태입니다.');
       end if;
       reservation:=jsonb_build_object('week_id',wk,'day_id',dy,'key',slot_key,'room',req.room,'hour',req.hour,
@@ -213,7 +254,7 @@ begin
   elsif p_action<>'state' then raise exception 'unknown action';
   end if;
   select coalesce(jsonb_object_agg(id,coalesce(display_name,name,username,id)),'{}') into staff_names
-    from public.app_users where is_active and data->>'userType'='staff'
+    from public.app_users where public.staff_schedule_enabled(id)
     and (admin or id=p_uid or exists(select 1 from public.staff_room_managers where staff_id=app_users.id));
   select coalesce(jsonb_object_agg(room,ids),'{}') into managers from (
     select room,jsonb_agg(staff_id order by staff_id) ids from public.staff_room_managers where staff_names ? staff_id group by room
@@ -224,7 +265,13 @@ begin
       and (status='pending' or decided_at>now()-interval '30 days')
   ) r;
   if staff then select version into source_version from public.staff_workbooks where active; end if;
-  return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,
+  if admin and staff then
+    select coalesce(jsonb_agg(jsonb_build_object('id',u.id,'name',coalesce(u.display_name,u.name,u.username,u.id),
+        'username',u.username,'enabled',coalesce(a.staff,false)) order by u.display_name,u.id),'[]') into access_list
+      from public.app_users u left join public.staff_schedule_access a on a.user_id=u.id
+      where u.id<>p_uid and u.is_active and u.data->>'userType'='staff' and not coalesce(a.admin,false);
+  end if;
+  return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,'staffAccess',access_list,
     'managers',managers,'requests',inbox,'workbookId',source_version);
 end;
 $$;

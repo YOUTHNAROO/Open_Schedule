@@ -864,6 +864,9 @@ body.platform {
   margin-bottom: 10px;
   font-size: 13px;
 }
+.checking-access > :not(.access-gate) {
+  display: none !important;
+}
 .access-gate {
   margin: auto;
   padding: 24px;

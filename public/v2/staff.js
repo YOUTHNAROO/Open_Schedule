@@ -92,6 +92,29 @@ export function setupStaff(session, getBlock, updateMarkers) {
       'primary',
     );
     content.append(select, group, save);
+    if (Array.isArray(state.staffAccess)) content.append(control('직원 시트 권한 관리', access));
+  }
+  function access() {
+    display(
+      '직원 시트 권한 관리',
+      '직원 본인과 가입 아이디를 확인한 뒤 허용하세요. 공용 원본 전체와 숨김 시트, 메모, 공동 편집 내용에 접근할 수 있습니다.',
+    );
+    const group = make('div', null, 'staff-list');
+    for (const person of state.staffAccess) {
+      const row = make('article');
+      const id = person.name + ' (' + (person.username || person.id) + ')';
+      const label = person.enabled ? '권한 해제' : '접근 허용';
+      row.append(
+        make('span', id),
+        control(label, () => {
+          if (confirm(id + ' · ' + label + '하시겠습니까?'))
+            execute('staffAccess', { id: person.id, enabled: !person.enabled }, access);
+        }),
+      );
+      group.append(row);
+    }
+    if (!group.childElementCount) group.append(make('p', '관리자 외에 등록된 활성 직원이 없습니다.'));
+    content.append(group, control('교실 담당자 설정으로 돌아가기', assignments));
   }
   function inbox(message = '') {
     display(

@@ -18,7 +18,7 @@ begin
   assert not has_function_privilege('authenticated','public.staff_sheet_sync(text,jsonb)','EXECUTE');
   assert not has_table_privilege('anon','staff_sheet_pages','SELECT');
   assert not has_table_privilege('authenticated','staff_sheet_presence','SELECT');
-  foreach uid in array array['student','inactive','admin','unknown'] loop
+  foreach uid in array array['student','inactive','admin','unknown','new-user'] loop
     begin perform staff_sheet_sync(uid,a||edit); raise exception 'staff only'; exception when insufficient_privilege then null; end;
   end loop;
   r:=staff_sheet_sync('A',a||edit);

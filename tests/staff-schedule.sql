@@ -23,6 +23,8 @@ insert into app_users(id,role,is_active,data) values
 ('admin','admin',true,'{}'),('student','user',true,'{"userType":"youth"}'),
 ('A','user',true,'{"userType":"staff"}'),('B','user',true,'{"userType":"staff"}'),
 ('C','user',true,'{"userType":"staff"}'),('inactive','user',false,'{"userType":"staff"}');
+insert into public.staff_schedule_access(user_id,staff,admin,updated_by)
+  select id,coalesce(data->>'userType'='staff',false),role='admin','fixture' from public.app_users;
 set role service_role;
 do $$
 declare
@@ -90,7 +92,9 @@ end $$;
 
 -- A staff administrator publishes an immutable source. Loading the workbook
 -- is a separate operation so inbox polls never return the XLSX.
-insert into public.app_users(id,role,is_active,data) values ('publisher','admin',true,'{"userType":"staff"}');
+insert into public.app_users(id,role,is_active,data) values
+  ('publisher','admin',true,'{"userType":"staff"}'), ('new-user','admin',true,'{"userType":"staff"}');
+insert into public.staff_schedule_access(user_id,staff,admin,updated_by) values ('publisher',true,true,'fixture');
 do $$
 declare
   a jsonb;
@@ -106,6 +110,13 @@ begin
       raise exception 'requires active staff admin';
     exception when insufficient_privilege then null; end;
   end loop;
+  assert not has_table_privilege('anon','staff_schedule_access','UPDATE');
+  assert not has_table_privilege('authenticated','staff_schedule_access','INSERT');
+  assert not has_function_privilege('anon','public.staff_schedule_enabled(text)','EXECUTE');
+  begin perform staff_schedule('new-user','state','{}'); raise exception 'profile flags must not grant access';
+    exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('admin','staffAccess','{"id":"new-user","enabled":true}'); raise exception 'nonstaff manager';
+    exception when insufficient_privilege then null; end;
   a:=staff_schedule('publisher','workbookPublish',file);
   assert a->>'workbookId' is not null;
   assert staff_schedule('B','state','{}')->>'workbookId'=a->>'workbookId';
@@ -116,6 +127,14 @@ begin
       raise exception 'requires active staff';
     exception when insufficient_privilege then null; end;
   end loop;
+  perform staff_schedule('publisher','staffAccess','{"id":"new-user","enabled":true}');
+  assert staff_schedule('new-user','workbookRead','{}')->>'base64'=file->>'base64';
+  assert not (staff_schedule('new-user','state','{}')->>'admin')::boolean;
+  begin perform staff_schedule('new-user','workbookPublish',file); raise exception 'profile cannot grant admin';
+    exception when insufficient_privilege then null; end;
+  perform staff_schedule('publisher','staffAccess','{"id":"new-user","enabled":false}');
+  begin perform staff_schedule('new-user','workbookRead','{}'); raise exception 'revoked';
+    exception when insufficient_privilege then null; end;
   assert staff_schedule('publisher','workbookPublish',file) ? 'error';
   b:=staff_schedule('publisher','workbookPublish',file||jsonb_build_object('expected',a->>'workbookId'));
   assert b->>'workbookId'<>a->>'workbookId';

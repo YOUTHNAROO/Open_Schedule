@@ -2,9 +2,13 @@ import { setupStaff } from './staff.js';
 const gate = document.createElement('section');
 gate.className = 'access-gate';
 gate.textContent = '직원 계정을 확인하고 있습니다.';
+gate.setAttribute('role', 'status');
 document.body.append(gate);
+document.body.classList.add('checking-access');
+document.body.hidden = false;
 function deny(text) {
   document.body.replaceChildren(gate);
+  document.body.classList.remove('checking-access');
   gate.textContent = text;
   const link = document.createElement('a');
   link.href = '../?view=classic';
@@ -27,7 +31,9 @@ async function start() {
       body: JSON.stringify({ action, payload, idToken: await user.getIdToken() }),
     });
     if (response.status === 403 || response.status === 401) {
-      deny('활성 직원 계정만 시간표를 사용할 수 있습니다.');
+      deny(
+        '시트 접근 권한이 필요합니다. 직원 관리자에게 교실 담당자 설정에서 시트 권한을 확인해 달라고 요청하세요.',
+      );
       throw Error('직원 권한을 확인하세요.');
     }
     if (!response.ok) throw Error('신청 상태와 담당자 설정을 확인한 뒤 다시 시도하세요.');
@@ -60,7 +66,7 @@ async function start() {
   }
   requiresStaff = true;
   const params = new URLSearchParams(location.search);
-  if (initial.workbookId && params.get('mode') !== 'full' && !params.has('personal')) {
+  if (initial.workbookId && params.get('mode') !== 'full' && !params.has('personal') && !params.has('demo')) {
     gate.textContent = '직원 공용 원본의 시트를 불러오고 있습니다.';
     try {
       const [{ archiveReader }, { fromBase64 }, result] = await Promise.all([
@@ -87,8 +93,8 @@ async function start() {
     }
   }
   gate.remove();
+  document.body.classList.remove('checking-access');
   window.scheduleSession = session;
-  document.body.hidden = false;
   await import('./editor.js');
 }
 start().catch((e) => {

@@ -32,8 +32,7 @@ declare
   peers jsonb;
   valid_page constant text:='^(week-[0-9]{4}-W(0[1-9]|[1-4][0-9]|5[0-3])-[0-6]|month-[0-9]{4}-(0[1-9]|1[0-2])|tab-[0-9]{1,3})$';
 begin
-  if not exists(select 1 from public.app_users where id=p_uid and is_active is true
-      and data->>'userType'='staff') then raise insufficient_privilege; end if;
+  if not public.staff_schedule_enabled(p_uid) then raise insufficient_privilege; end if;
   if room is null or room !~ '^(schedule|xlsx-[a-f0-9]{64})$' or sid is null then
     raise exception 'Invalid workspace';
   end if;
@@ -92,7 +91,7 @@ begin
       where workspace=room and actor<>p_uid and seen_at>clock_timestamp()-interval '15 seconds'
       order by actor,moved_at desc,client
     ) p join public.app_users u on u.id=p.actor
-    where u.is_active is true and u.data->>'userType'='staff';
+    where public.staff_schedule_enabled(u.id);
   return jsonb_build_object('actor',p_uid,'staff',true,'rev',rev,'pages',changes,
     'accepted',accepted,'peers',peers);
 end $$;
