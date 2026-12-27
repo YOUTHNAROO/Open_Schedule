@@ -18,6 +18,36 @@ const color = (node) => {
   const hex = attr(node, 'rgb');
   return /^[a-f0-9]{8}$/i.test(hex || '') ? '#' + hex.slice(2).toLowerCase() : undefined;
 };
+// Imported runs belong only to the immutable workbook. Keep them out of
+// editor history, collaboration payloads and the editable plain-text value.
+const importedRuns = new WeakMap();
+export function originalRuns(base, key) {
+  return importedRuns.get(base)?.get(key);
+}
+function readText(node) {
+  const text = rich(node);
+  const parts = all(node, 'r');
+  if (!parts.length) return { text };
+  const runs = parts.map((part) => {
+    const props = first(part, 'rPr');
+    const run = { text: rich(part) };
+    if (!props) return run;
+    const size = +attr(first(props, 'sz'), 'val');
+    const font = attr(first(props, 'rFont'), 'val');
+    if (size > 0) run.size = Math.min(size, 72);
+    if (font && /^[\w 가-힣,-]+$/.test(font)) run.font = font;
+    run.color = color(first(props, 'color'));
+    for (const [tag, key] of [
+      ['b', 'bold'],
+      ['i', 'italic'],
+      ['u', 'underline'],
+      ['strike', 'strike'],
+    ])
+      if (first(props, tag)) run[key] = flag(props, tag);
+    return run;
+  });
+  return runs.map((run) => run.text).join('') === text ? { text, runs } : { text };
+}
 const resolvePath = (base, rel) => new URL(rel, 'https://local.invalid/' + base).pathname.slice(1);
 function readStyles(xml) {
   const list = (tag) => Array.from(first(xml, tag)?.children || []);
@@ -99,13 +129,15 @@ export function archiveReader(bytes) {
     };
   });
   if (!tabs.length || tabs.length > 256) throw Error('시트 목록을 확인하세요.');
-  const strings = all(xml('xl/sharedStrings.xml'), 'si').map(rich);
+  const strings = all(xml('xl/sharedStrings.xml'), 'si').map(readText);
   const styles = readStyles(xml('xl/styles.xml'));
   function readTab(i) {
     const tab = tabs[i],
       root = xml(tab.path);
     if (!root) throw Error('시트 내용을 읽지 못했습니다.');
     const s = blank(tab.name);
+    const runs = new Map();
+    importedRuns.set(s, runs);
     s.rows = 60;
     s.cols = 26;
     const fit = (k) => {
@@ -145,13 +177,13 @@ export function archiveReader(bytes) {
         value = first(node, 'v')?.textContent;
       const formula = first(node, 'f')?.textContent;
       const xf = styles[+attr(node, 's')];
+      const string = type === 's' ? strings[+value] : type === 'inlineStr' ? readText(node) : null;
       const v = formula
         ? '=' + formula
-        : type === 's'
-          ? strings[+value]
-          : type === 'inlineStr'
-            ? rich(node)
-            : displayed(value, xf?.format);
+        : type === 's' || type === 'inlineStr'
+          ? string?.text
+          : displayed(value, xf?.format);
+      if (string?.runs && !formula) runs.set(key, string.runs);
       if (covered.has(key) && !v) continue;
       if (!v && !xf?.style?.fill && !xf?.style?.border && !s.merges[key]) continue;
       fit(key);
@@ -229,18 +261,30 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       const tab = tabs.find((t) => t.month === key);
       if (!tab || months.has(key)) continue;
       const sheet = load(tab.i);
-      const entries = [];
+      const read = calculate([sheet], parser, resolveTab);
+      const entries = [],
+        annotations = [];
+      const origins = new Map();
+      function sourceAt(address) {
+        if (!origins.has(address)) {
+          const cell = sheet.cells[address];
+          // A formula has a different address space in the weekly grid.
+          const text = cell.v ?? '';
+          const value = text.startsWith('=') ? String(read(sheet, ...coords(address)) ?? '') : text;
+          origins.set(address, { tab: tab.i, name: sheet.name, address, text, value, note: cell.note });
+        }
+        return origins.get(address);
+      }
       const { deptManagedSlots } = preview(
         sheet,
-        calculate([sheet], parser, resolveTab),
-        null,
-        (address, item) => {
+        read,
+        (x, y, slot, address) => {
           const cell = sheet.cells[address];
-          const source = { tab: tab.i, name: sheet.name, address, text: cell.v, note: cell.note };
-          entries.push({ ...item, source });
+          if (cell?.note && !cell.v?.trim()) annotations.push({ ...slot, source: sourceAt(address) });
         },
+        (address, item) => entries.push({ ...item, source: sourceAt(address) }),
       );
-      months.set(key, { entries, deptManagedSlots });
+      months.set(key, { entries, deptManagedSlots, annotations });
     }
   let matched = false;
   for (const [i, date] of dates.entries()) {
@@ -260,14 +304,16 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       // A dated event can share the hour with a regular class. Only replace a
       // background-only department marker. Keep every distinct source cell.
       const slot =
-        prev && (prev.type > 0 || !type) ? prev : { titles: new Set(), sources: new Map(), notes: new Set() };
-      slot.titles.add(title);
+        prev && (prev.type > 0 || !type)
+          ? prev
+          : { activities: new Map(), sources: new Map(), notes: new Set() };
+      if (title) slot.activities.set(title, { title: row.teamName, teacher: row.teacherName || '' });
       if (row.source) {
         slot.sources.set(row.source.tab + ':' + row.source.address, row.source);
         if (row.source.note) slot.notes.add(row.source.note);
       }
-      if (row.department) slot.notes.add(row.department);
-      if (slot.type == null || type > slot.type) {
+      if (title && row.department) slot.notes.add(row.department);
+      if (title && (slot.type == null || type > slot.type)) {
         slot.type = type;
         slot.fill = row.sheetColor || activityColor(row.teamName) || '#e0f2fe';
         slot.autoFill = !row.sheetColor;
@@ -283,19 +329,38 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
         const priority = row.dateIso ? (data === parsed ? 3 : 2) : 1;
         for (const hour of row.hours) add(row, hour, priority);
       }
-    for (const [k, { titles, fill, notes, sources, autoFill }] of slots) {
+    // Blank cells can have a note of their own, including on a merged time
+    // range. Attach them after the scheduled entries so they never replace one.
+    for (const row of parsed?.annotations || []) if (row.dayId === day) add(row, row.hour, 0);
+    for (const [k, { activities, fill, notes, sources, autoFill }] of slots) {
       matched = true;
+      const origins = [...sources.values()];
+      const summary = [...activities.keys()].join('\n\n');
+      // Keep one verbatim copy per address, even when two addresses have
+      // identical text. A merged range can yield the same origin many times.
+      const raw = origins
+        .filter((o) => o.text.trim())
+        .map((o) => o.value)
+        .join('\n\n');
+      const v = raw && !raw.startsWith('=') ? raw : summary;
+      const cell = (s.cells[k] = { align: 'center', vertical: 'middle', wrap: true });
+      if (v) cell.v = v;
+      if (notes.size) cell.note = [...notes].join('\n');
+      if (origins.length) {
+        onSources?.(i, k, origins);
+        // Derived metadata lives outside editable cells and their shared deltas.
+        if (raw) (s.slotActivities ??= {})[k] = { v, summary, items: [...activities.values()] };
+      }
+      if (!fill) continue;
+      cell.fill = fill;
       const [r, g, b] = fill
         .slice(1)
         .match(/../g)
         .map((v) => parseInt(v, 16));
-      s.cells[k] = { v: [...titles].join('\n\n'), fill, align: 'center', vertical: 'middle', wrap: true };
-      if (notes.size) s.cells[k].note = [...notes].join('\n');
-      if (sources.size) onSources?.(i, k, [...sources.values()]);
-      if (autoFill) s.cells[k].autoFill = true;
+      if (autoFill) cell.autoFill = true;
       if (0.299 * r + 0.587 * g + 0.114 * b < 135) {
-        s.cells[k].color = '#ffffff';
-        if (autoFill) s.cells[k].autoInk = true;
+        cell.color = '#ffffff';
+        if (autoFill) cell.autoInk = true;
       }
       s.merges[k] = [1, 2];
     }

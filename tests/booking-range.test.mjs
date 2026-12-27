@@ -5,7 +5,7 @@ import { addr, preview, timetable } from '../public/v2/model.js';
 import { applyBookingDrag, planBookingDrag } from '../public/v2/booking-range.js';
 import { weeklyBook, weekPreview } from '../public/v2/schedule.js';
 import { bookingBlock, expandBookings } from '../public/v2/requests.js';
-import { applyOverrides, weeklyOverrides } from '../public/v2/archive.js';
+import { applyOverrides, archiveWeek, weeklyOverrides } from '../public/v2/archive.js';
 
 const read = (s, x, y) => s.cells[addr(x, y)]?.v;
 const drag = (y, bottom, end) => ({
@@ -142,4 +142,24 @@ test('숫자·수식·여러 칸·가로 드래그는 일반 자동 채우기로
   s.cells.B2 = { v: '미술' };
   assert.equal(planBookingDrag(book, null, drag(1, 2, 4)), undefined);
   assert.equal(planBookingDrag(book, null, { ...drag(1, 1, 4), vertical: false }), undefined);
+});
+
+test('주간표에서 연결 시간을 늘려도 월별 원문과 다른 날짜의 신청은 그대로 둔다', () => {
+  const s = timetable('2026년 11월');
+  const v = '11/2 9~10시 농구\n\n11/9 10~11시 미술';
+  s.cells.B3 = { v };
+  const book = archiveWeek('2026-W45', [{ i: 0, month: '2026-11' }], () => s);
+  const plan = planBookingDrag(book, null, drag(1, 2, 6));
+  applyBookingDrag(book.sheets[0], plan);
+  assert.equal(book.sheets[0].cells.B2.v, v);
+  assert.equal(s.cells.B3.v, v);
+  const block = bookingBlock(book, plan.rect, null, read);
+  assert.deepEqual(
+    expandBookings(block, block.text).map((e) => [e.date, e.hour, e.title]),
+    [
+      ['2026-11-02', '09:00', '농구'],
+      ['2026-11-02', '10:00', '농구'],
+      ['2026-11-02', '11:00', '농구'],
+    ],
+  );
 });

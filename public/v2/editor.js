@@ -1,6 +1,7 @@
 import { collaboration } from './live.js';
 import { pageId, same, rebasePage } from './live-model.js';
 import { saveArchive } from './save-archive.js';
+import { paintText, visibleInk } from './cell-text.js';
 import { toBase64, fromBase64, inspectWorkbook, totals, tabCounts } from './workbook-source.js';
 import { editingMenu, shortcutFor, stamp } from './sheet-commands.js';
 import { extendRange, fillEdge, fillInput, rangeStats, visibleAnchors } from './ranges.js';
@@ -89,7 +90,15 @@ const scope = demo
 const rootPrefix = 'open-schedule-v2:' + scope + ':';
 let prefix = rootPrefix,
   live;
-import { archiveReader, delta, withDelta, archiveWeek, weeklyOverrides, applyOverrides } from './archive.js';
+import {
+  archiveReader,
+  originalRuns,
+  delta,
+  withDelta,
+  archiveWeek,
+  weeklyOverrides,
+  applyOverrides,
+} from './archive.js';
 import { monthKey } from './schedule.js';
 const bundled = $('schedule-data')?.textContent.trim();
 let archive = null,
@@ -238,6 +247,15 @@ function archiveControls() {
     const list = btn('archiveIndex', '전체 시트 (' + archive.tabs.length + ')');
     list.prepend(document.createRange().createContextualFragment(svg('table_chart')));
     $('archiveNav').prepend(list);
+    const selected = book.week ? weekDays(book.week)[book.index] : month;
+    if ((book.monthId || book.week) && !archive.tabs.some((t) => t.month === monthKey(selected))) {
+      const latest = latestVisibleMonth();
+      if (latest) {
+        const hint = el('small', monthName(selected) + ' 원본 시트 없음');
+        hint.className = 'missing-month';
+        $('archiveNav').append(hint, btn('rawTab:' + latest.i, latest.name + ' 원본 열기'));
+      }
+    }
     if (archive.version) {
       const badge = el('span', '직원 공용 원본');
       badge.className = 'source-label';
@@ -245,7 +263,7 @@ function archiveControls() {
     }
   }
   if (book.week) {
-    if (book.fromArchive) $('interval').textContent = '월별 시간표 자동 입력 · 주간 수정 우선';
+    if (book.fromArchive) $('interval').textContent = '월별 셀 원문 · 주간 수정 우선';
     return;
   }
   if (book.tab == null) return;
@@ -456,14 +474,14 @@ const back = [],
 const first = () => addr(sel[0], sel[1]),
   cell = () => sheet().cells[first()] || {};
 const meta = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+function latestVisibleMonth() {
+  return archive.tabs.filter((t) => t.month && !t.hidden).sort((a, b) => b.month.localeCompare(a.month))[0];
+}
 function referenceSheet() {
   let reference;
   if (archive && (book.week || (book.monthId && book.tab == null))) {
     const date = book.week ? weekDays(book.week)[book.index] : month;
-    const visible = archive.tabs.filter((t) => t.month && !t.hidden);
-    const source =
-      visible.find((t) => t.month === monthKey(date)) ||
-      visible.sort((a, b) => b.month.localeCompare(a.month))[0];
+    const source = archive.tabs.find((t) => !t.hidden && t.month === monthKey(date)) || latestVisibleMonth();
     if (source) reference = archiveTab(source.i);
   }
   return reference;
@@ -771,15 +789,21 @@ function paint() {
       p.deptManagedSlots.length +
       '건';
   }
+  const base = book.tab != null ? baseTab(book.tab) : null;
   for (const [k, c] of Object.entries(sheet().cells)) {
     const [x, y] = coords(k);
     const td = ws.records[y][x].element;
     if (+td.dataset.x !== x || +td.dataset.y !== y || td.classList.contains('editor')) continue;
     const value = read(sheet(), x, y);
-    td.textContent = format(value, c);
+    const original = base?.cells[k];
+    const unchanged = original?.v != null && original.v === c.v;
+    // Preserve text such as "1.00" exactly. Arithmetic still uses numeric values.
+    const text =
+      unchanged && !c.v.startsWith('=') && !c.number && c.decimals == null ? c.v : format(value, c);
+    paintText(td, text, c, original, unchanged && originalRuns(base, k));
     const st = td.style;
     st.backgroundColor = c.fill || '';
-    st.color = c.color || '';
+    st.color = unchanged ? visibleInk(c.color, c.fill) : c.color || '';
     st.fontWeight = c.bold ? 'bold' : '';
     st.fontStyle = c.italic ? 'italic' : '';
     st.writingMode = c.rotate ? 'vertical-rl' : '';
@@ -791,8 +815,9 @@ function paint() {
         ? 'left'
         : c.align || (typeof value === 'number' ? 'right' : 'left');
     st.verticalAlign = c.vertical || (book.week ? 'middle' : 'bottom');
-    st.whiteSpace = c.wrap || (book.tab != null && c.v?.includes('\n')) ? 'pre-wrap' : 'pre';
-    st.overflowWrap = c.wrap ? 'anywhere' : 'normal';
+    const wrap = c.wrap || (unchanged && !original.wrap) || (book.tab != null && c.v?.includes('\n'));
+    st.whiteSpace = wrap ? 'pre-wrap' : 'pre';
+    st.overflowWrap = wrap ? 'anywhere' : 'normal';
     if (c.border) st.setProperty('--br', c.border === 'all' ? 'inset 0 0 0 1px #333' : 'inset 0 -1px #333');
     if (c.options?.length) td.dataset.options = '';
     if (c.note) {

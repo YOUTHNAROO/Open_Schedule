@@ -121,6 +121,12 @@ export function restoreWeekly(sheets, subject) {
   }
   return book;
 }
+// Only an unchanged monthly value has a dated activity list. Once a user
+// edits the weekly slot, the weekly text becomes the source for booking.
+export function linkedActivity(sheet, key) {
+  const slot = sheet.slotActivities?.[key];
+  if (slot && sheet.cells[key]?.v === slot.v) return slot;
+}
 export function weekPreview(book, read) {
   const entries = [],
     dates = weekDays(book.week);
@@ -138,7 +144,7 @@ export function weekPreview(book, read) {
         const [w, h] = s.merges[k] || [1, 1];
         const start = s.cells[addr(0, y)].v,
           end = s.cells[addr(0, y + h)]?.v || '22:00';
-        const text = String(read(s, x, y) ?? '');
+        const text = linkedActivity(s, k)?.summary ?? String(read(s, x, y) ?? '');
         if (!text.trim()) continue;
         entries.push([
           dateLabel(dates[index]) + ' ' + DAYS[index].label,

@@ -309,7 +309,12 @@ export function preview(sheet, read, onSlot, onEntry) {
     values,
     backgrounds,
     fontLines,
-    onSlot,
+    onSlot:
+      onSlot &&
+      ((x, y, slot) => {
+        const k = addr(x, y);
+        onSlot(x, y, slot, owners[k] || k);
+      }),
     preserveOverlaps: true,
     onEntry:
       onEntry &&

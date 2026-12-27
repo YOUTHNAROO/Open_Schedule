@@ -7,7 +7,7 @@ import {
 } from '../js/sheet-parser.js';
 import { addr, bounds, each } from './model.js';
 import { interval } from './booking-range.js';
-import { weekDays } from './schedule.js';
+import { linkedActivity, weekDays } from './schedule.js';
 
 // A selection identifies a single booking block, not an entire imported
 // workbook. Only the selected, reviewed fields enter the booking queue.
@@ -34,9 +34,11 @@ export function bookingBlock(book, selection, locations, read, comment = false) 
   const [baseYear, baseMonth] = date
     ? [date.getFullYear(), date.getMonth() + 1]
     : book.monthId.split('-').map(Number);
+  const linked = date && !comment && linkedActivity(s, anchor);
   return {
     date: date && formatIsoDate(date),
-    text: String(read(s, x, y) ?? ''),
+    text: linked?.summary ?? String(read(s, x, y) ?? ''),
+    activities: linked?.items,
     baseYear,
     baseMonth,
     room: info.room,
@@ -49,6 +51,12 @@ export function bookingBlock(book, selection, locations, read, comment = false) 
 }
 
 export function expandBookings(block, text) {
+  // The original cell may list other dates and rooms. Do not re-parse it
+  // or a normalized title as a fresh multi-day booking in the weekly view.
+  if (block.date && block.activities && text === block.text)
+    return block.fallbackHours.flatMap((hour) =>
+      block.activities.map((item) => ({ date: block.date, hour, room: block.room, ...item })),
+    );
   const entries = parseCellContentAdvanced(text, block);
   const rows = new Map();
   for (const item of entries) {

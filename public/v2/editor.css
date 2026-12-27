@@ -488,6 +488,9 @@ header {
     var(--t, var(--blank)), var(--b, var(--blank)), var(--l, var(--blank)), var(--r, var(--blank)),
     var(--br, var(--blank));
 }
+.jss_worksheet td .sheet-run {
+  pointer-events: none;
+}
 .jss_worksheet td.editor {
   padding: 0 !important;
   overflow: visible !important;

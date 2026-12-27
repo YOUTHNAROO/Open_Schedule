@@ -1,7 +1,7 @@
 import { extractTimeRange } from '../js/sheet-parser.js';
 import { activityKey } from './activity.js';
 import { addr, bounds, each, mergeKeys } from './model.js';
-import { ALL_ROOMS } from './schedule.js';
+import { ALL_ROOMS, linkedActivity } from './schedule.js';
 
 function slot(book, locations, x, y) {
   if (book.week) {
@@ -69,9 +69,10 @@ export function planBookingDrag(book, locations, { from, target, vertical }) {
   const time = interval(book, locations, rect);
   let text = c.v;
   // Explicit time ranges normally override the cell span in the parser.
-  // Update only that part, leaving dates, repetition and teacher intact.
+  // Keep monthly source text intact in a linked weekly cell. Its booking
+  // time comes from the selection, not from unrelated dates in the text.
   const parsed = extractTimeRange(text, [...hours]);
-  if (parsed.matched) {
+  if (parsed.matched && !linkedActivity(s, key)) {
     if (parsed.hours[0] !== start.hour || extractTimeRange(parsed.cleanedText, [...hours]).matched)
       throw Error('시작 칸에 맞는 시간 범위 하나만 입력하세요.');
     text = text.replace(parsed.matched, time.start + '~' + time.end);

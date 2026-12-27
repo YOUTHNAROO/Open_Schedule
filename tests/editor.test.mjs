@@ -202,7 +202,8 @@ test('다음달 날짜를 앞 달에 미리 기입한 경우에도 실제 날짜
   const s = timetable('2026년 12월');
   s.cells.B3 = { v: '1/8 진로교실 (홍길동)' };
   const next = archiveWeek('2027-W01', [{ i: 0, month: '2026-12' }], () => s, Parser);
-  assert.equal(next.sheets[4].cells.B2.v, '진로교실\n(홍길동)');
+  assert.equal(next.sheets[4].cells.B2.v, '1/8 진로교실 (홍길동)');
+  assert.equal(weekPreview(next, calculate(next.sheets, Parser))[0][3], '진로교실\n(홍길동)');
 });
 test('원래 월별 셀 입력법으로 주차, 교실, 여러 시간과 강사를 신청 항목에 자동 입력', () => {
   const s = timetable('2026년 11월');
@@ -401,6 +402,14 @@ test('다른 달을 참조하는 수식은 필요한 탭을 한 번만 읽고 �
 });
 
 import { inspectWorkbook, fromBase64, toBase64 } from '../public/v2/workbook-source.js';
+import { visibleInk } from '../public/v2/cell-text.js';
+
+test('원본에서 배경과 같은 글자색만 화면에서 구분해 표시한다', () => {
+  assert.equal(visibleInk('#FFFFFF'), '#111827');
+  assert.equal(visibleInk('#000000', '#000000'), '#ffffff');
+  assert.equal(visibleInk('#129977', '#111827'), '#129977');
+  assert.equal(visibleInk(undefined, '#ffffff'), '');
+});
 
 test('원본 전체 점검은 숨김 시트와 메모 전용 셀을 포함하고 오류가 난 탭을 알린다', async () => {
   const one = blank('수업'),
@@ -442,6 +451,7 @@ test('한 시간에 정규·날짜 지정 일정이 겹치면 원문 셀, 담당
   );
   const c = week.sheets[0].cells.B2;
   assert.equal(c.fill, '#fff2cc');
+  assert.equal(c.v, s.cells.B3.v + '\n\n' + s.cells.B4.v);
   assert.ok(c.note.includes('공 준비'));
   assert.deepEqual(
     origins.get('0:B2').map((e) => e.address),
@@ -480,4 +490,84 @@ test('하나의 병합 활동은 주간 각 시간에서 같은 월별 원문으
     [0, 'B2', ['B3']],
     [0, 'B4', ['B3']],
   ]);
+});
+
+test('주간 셀에 월별 전체 문구를 복원해도 다른 날짜와 시간까지 신청하지 않는다', () => {
+  const s = timetable('2026년 11월');
+  const text = ' 11/2 9~11시\n 농구 (홍길동)\n\n11/9 10~12시 공예 (김선생) ';
+  s.cells.B3 = { v: text, note: '준비물\n확인하기' };
+  s.merges.B3 = [1, 4];
+  const build = (id) => archiveWeek(id, [{ i: 0, month: '2026-11' }], () => s, Parser);
+  const first = build('2026-W45'),
+    second = build('2026-W46');
+  assert.equal(first.sheets[0].cells.B2.v, text);
+  assert.equal(first.sheets[0].cells.B4.v, text);
+  assert.ok(first.sheets[0].cells.B2.note.includes(s.cells.B3.note));
+  assert.equal(second.sheets[0].cells.B2, undefined);
+  assert.equal(second.sheets[0].cells.B4.v, text);
+  const items = (book) => {
+    const block = bookingBlock(book, [1, 3, 1, 4], null, calculate(book.sheets, Parser));
+    return expandBookings(block, block.text);
+  };
+  assert.deepEqual(items(first), [
+    { date: '2026-11-02', hour: '10:00', room: '체육관', title: '농구', teacher: '홍길동' },
+  ]);
+  assert.deepEqual(items(second), [
+    { date: '2026-11-09', hour: '10:00', room: '체육관', title: '공예', teacher: '김선생' },
+  ]);
+  const copy = structuredClone(first);
+  copy.sheets[0].cells.B4.v = '합주';
+  const changes = weeklyOverrides(first, copy);
+  assert.deepEqual(Object.keys(changes[0]), ['cells']);
+  const restored = applyOverrides(build('2026-W45'), changes);
+  assert.equal(items(restored)[0].title, '합주');
+  assert.equal(restored.sheets[0].cells.B2.v, text);
+});
+
+test('병합 셀과 별개인 같은 내용의 두 주소는 주간표와 복사본에도 두 번 남는다', () => {
+  const s = timetable('2026년 11월');
+  const v = '매주 월\n10명 체육교실\n(홍길동)';
+  s.cells.B3 = { v };
+  s.cells.B4 = { v };
+  const w = archiveWeek('2026-W45', [{ i: 0, month: '2026-11' }], () => s, Parser);
+  const copied = parseTSV(asTSV(w.sheets[0], [1, 1, 1, 1]));
+  assert.equal(copied[0][0], v + '\n\n' + v);
+});
+
+test('메모만 있는 병합 칸은 주간표에 메모를 남기고 예약을 만들지 않는다', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { note: '문 잠금 확인' };
+  s.merges.B3 = [1, 4];
+  const refs = [];
+  const w = archiveWeek(
+    '2026-W45',
+    [{ i: 0, month: '2026-11' }],
+    () => s,
+    Parser,
+    undefined,
+    (day, k, list) => refs.push([day, k, list.map((o) => o.address)]),
+  );
+  assert.deepEqual(refs, [
+    [0, 'B2', ['B3']],
+    [0, 'B4', ['B3']],
+  ]);
+  assert.ok(w.sheets[0].cells.B4.note.includes('문 잠금 확인'));
+  assert.deepEqual(weekPreview(w, calculate(w.sheets, Parser)), []);
+});
+
+test('월별 수식은 주간표에서 원래 주소의 계산값을 쓰고 수식 원문도 유지한다', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { v: '=Z1' };
+  s.cells.Z1 = { v: '매주 월  체험\n(홍길동)' };
+  const refs = [];
+  const w = archiveWeek(
+    '2026-W45',
+    [{ i: 0, month: '2026-11' }],
+    () => s,
+    Parser,
+    undefined,
+    (_, k, list) => refs.push(list[0].text),
+  );
+  assert.equal(w.sheets[0].cells.B2.v, s.cells.Z1.v);
+  assert.deepEqual(refs, ['=Z1']);
 });
