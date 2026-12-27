@@ -71,6 +71,8 @@ Deno.serve(async (req) => {
         "state",
         "sync",
         "layout",
+        "workbookRead",
+        "workbookPublish",
         "assign",
         "submit",
         "approve",

@@ -281,18 +281,41 @@ export function timetable(name = monthName(), sample = false) {
   }
   return sheet;
 }
-export function preview(sheet, read, onSlot) {
+export function preview(sheet, read, onSlot, onEntry) {
   const values = [],
     backgrounds = [],
     fontLines = [];
-  const cells = { ...sheet.cells };
+  const cells = { ...sheet.cells },
+    owners = {};
   for (const [key, span] of Object.entries(sheet.merges))
-    each(bounds(key, span), (k) => (cells[k] = cells[key]));
+    each(bounds(key, span), (k) => {
+      cells[k] = cells[key];
+      owners[k] = key;
+    });
   for (let y = 0; y < sheet.rows; y++) {
     const row = Array.from({ length: sheet.cols }, (_, x) => cells[addr(x, y)]);
-    values.push(row.map((c, x) => (c?.v?.startsWith('=') ? read(sheet, x, y) : c?.v || '')));
+    values.push(
+      row.map((c, x) => {
+        if (!c?.v?.startsWith('=')) return c?.v || '';
+        const owner = owners[addr(x, y)];
+        return owner ? read(sheet, ...coords(owner)) : read(sheet, x, y);
+      }),
+    );
     backgrounds.push(row.map((c) => c?.fill || ''));
     fontLines.push(row.map((c) => (c?.strike ? 'line-through' : '')));
   }
-  return parseSheetMatrix({ sheetName: sheet.name, values, backgrounds, fontLines, onSlot });
+  return parseSheetMatrix({
+    sheetName: sheet.name,
+    values,
+    backgrounds,
+    fontLines,
+    onSlot,
+    preserveOverlaps: true,
+    onEntry:
+      onEntry &&
+      ((x, y, item) => {
+        const k = addr(x, y);
+        onEntry(owners[k] || k, item);
+      }),
+  });
 }

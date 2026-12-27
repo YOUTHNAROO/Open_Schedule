@@ -20,6 +20,20 @@ alter table public.staff_room_requests enable row level security;
 revoke all on public.staff_room_managers,public.staff_room_requests from public,anon,authenticated;
 grant select,insert,update,delete on public.staff_room_managers,public.staff_room_requests to service_role;
 
+-- Immutable XLSX snapshots. Only the current one is served to active staff.
+-- Private and collaborative changes stay separate from the source bytes.
+create table if not exists public.staff_workbooks (
+  version uuid primary key default gen_random_uuid(),
+  active boolean not null default true,
+  content bytea not null check (octet_length(content) between 4 and 10485760),
+  created_by text not null,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists staff_workbooks_current on public.staff_workbooks(active) where active;
+alter table public.staff_workbooks enable row level security;
+revoke all on public.staff_workbooks from public,anon,authenticated;
+grant select,insert,update on public.staff_workbooks to service_role;
+
 -- Discussion messages are independent of private notes and booking requests.
 create table if not exists public.staff_cell_discussions (
   sheet_key text not null, address text not null,
@@ -34,6 +48,7 @@ create or replace function public.staff_schedule(p_uid text,p_action text,p_payl
 returns jsonb language plpgsql security invoker set search_path=public,pg_temp as $$
 declare
   actor public.app_users%rowtype;
+  source_version uuid; workbook bytea;
   admin boolean; staff boolean;
   rooms constant text[]:=array['체육관','건강나루','피아노나루','소리나루','상상나루','생각나루','창의나루','세미나실','키움나루','사랑나루','나루지기','멀티미디어','콤마','콤마 스튜디오','링키','행복나루','동행나루','신나루','빛나루','미디어나루','방송나루','스튜디오M','스튜디오H'];
   item jsonb; req public.staff_room_requests%rowtype; manager text; target text;
@@ -58,6 +73,30 @@ begin
   staff:=coalesce(actor.data->>'userType'='staff',false);
   actor_name:=coalesce(actor.display_name,actor.name,actor.username,p_uid);
   if not staff and not (admin and p_action in ('state','assign')) then raise insufficient_privilege; end if;
+  if p_action='workbookRead' then
+    select version, content into source_version, workbook from public.staff_workbooks where active;
+    if not found then raise exception 'no shared workbook'; end if;
+    return jsonb_build_object('actor',p_uid,'staff',true,'workbookId',source_version,
+      'base64',replace(encode(workbook,'base64'),chr(10),''));
+  elsif p_action='workbookPublish' then
+    if not admin or not staff then raise insufficient_privilege; end if;
+    if coalesce(length(p_payload->>'base64'),0) not between 8 and 13981016 then
+      raise exception 'invalid workbook size';
+    end if;
+    workbook:=decode(p_payload->>'base64','base64');
+    if substring(workbook from 1 for 4)<>decode('504b0304','hex') then
+      raise exception 'expected xlsx';
+    end if;
+    perform pg_advisory_xact_lock(hashtextextended('staff-workbook',0));
+    select version into source_version from public.staff_workbooks where active;
+    if (p_payload->>'expected') is distinct from source_version::text then
+      return jsonb_build_object('error','공용 원본이 변경되었습니다. 새로고침 후 다시 확인하세요.');
+    end if;
+    update public.staff_workbooks set active=false where active;
+    insert into public.staff_workbooks(content,created_by) values (workbook,p_uid)
+      returning version into source_version;
+    return jsonb_build_object('actor',p_uid,'staff',true,'workbookId',source_version);
+  end if;
   if p_action in ('discussions','comment','resolve','reopen') then
     if not staff then raise insufficient_privilege; end if;
     doc_key:=p_payload->>'sheet';
@@ -184,7 +223,9 @@ begin
       (applicant_id=p_uid or exists(select 1 from public.staff_room_managers m where m.staff_id=p_uid and m.room=q.room))
       and (status='pending' or decided_at>now()-interval '30 days')
   ) r;
-  return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,'managers',managers,'requests',inbox);
+  if staff then select version into source_version from public.staff_workbooks where active; end if;
+  return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,
+    'managers',managers,'requests',inbox,'workbookId',source_version);
 end;
 $$;
 revoke all on function public.staff_schedule(text,text,jsonb) from public,anon,authenticated;

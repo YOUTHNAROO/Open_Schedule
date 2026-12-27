@@ -219,7 +219,7 @@ export function withDelta(base, diff) {
 
 // A booking written on the previous month's sheet can belong to the next
 // month. Regular classes, on the other hand, belong to the displayed month.
-export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, resolveTab) {
+export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, resolveTab, onSources) {
   const book = weeklyBook(id),
     dates = weekDays(id),
     months = new Map();
@@ -229,7 +229,18 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       const tab = tabs.find((t) => t.month === key);
       if (!tab || months.has(key)) continue;
       const sheet = load(tab.i);
-      months.set(key, preview(sheet, calculate([sheet], parser, resolveTab)));
+      const entries = [];
+      const { deptManagedSlots } = preview(
+        sheet,
+        calculate([sheet], parser, resolveTab),
+        null,
+        (address, item) => {
+          const cell = sheet.cells[address];
+          const source = { tab: tab.i, name: sheet.name, address, text: cell.v, note: cell.note };
+          entries.push({ ...item, source });
+        },
+      );
+      months.set(key, { entries, deptManagedSlots });
     }
   let matched = false;
   for (const [i, date] of dates.entries()) {
@@ -246,36 +257,41 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, r
       const title = [row.teamName, row.teacherName ? '(' + row.teacherName + ')' : '']
         .filter(Boolean)
         .join('\n');
-      if (prev?.type > type) return;
-      if (prev?.type === type) {
-        prev.titles.add(title);
-        return;
+      // A dated event can share the hour with a regular class. Only replace a
+      // background-only department marker. Keep every distinct source cell.
+      const slot =
+        prev && (prev.type > 0 || !type) ? prev : { titles: new Set(), sources: new Map(), notes: new Set() };
+      slot.titles.add(title);
+      if (row.source) {
+        slot.sources.set(row.source.tab + ':' + row.source.address, row.source);
+        if (row.source.note) slot.notes.add(row.source.note);
       }
-      slots.set(k, {
-        type,
-        titles: new Set([title]),
-        fill: row.sheetColor || activityColor(row.teamName) || '#e0f2fe',
-        autoFill: !row.sheetColor,
-        department: row.department,
-      });
+      if (row.department) slot.notes.add(row.department);
+      if (slot.type == null || type > slot.type) {
+        slot.type = type;
+        slot.fill = row.sheetColor || activityColor(row.teamName) || '#e0f2fe';
+        slot.autoFill = !row.sheetColor;
+      }
+      slots.set(k, slot);
     };
-    if (parsed)
-      for (const row of [...parsed.deptManagedSlots, ...parsed.commonSchedules, ...parsed.weekendRegular]) {
-        if (row.dayId !== day) continue;
-        for (const hour of row.hours) add(row, hour, row.isDeptBlock ? 0 : 1);
-      }
+    for (const row of parsed?.deptManagedSlots || [])
+      if (row.dayId === day) for (const hour of row.hours) add(row, hour, 0);
+    const iso = formatIsoDate(date);
     for (const data of months.values())
-      for (const row of data.datedReservations) {
-        if (row.dateIso === formatIsoDate(date)) add(row, row.hour, data === parsed ? 3 : 2);
+      for (const row of data.entries) {
+        if (row.dateIso ? row.dateIso !== iso : data !== parsed || row.dayId !== day) continue;
+        const priority = row.dateIso ? (data === parsed ? 3 : 2) : 1;
+        for (const hour of row.hours) add(row, hour, priority);
       }
-    for (const [k, { titles, fill, department, autoFill }] of slots) {
+    for (const [k, { titles, fill, notes, sources, autoFill }] of slots) {
       matched = true;
       const [r, g, b] = fill
         .slice(1)
         .match(/../g)
         .map((v) => parseInt(v, 16));
-      s.cells[k] = { v: [...titles].join('\n'), fill, align: 'center', vertical: 'middle', wrap: true };
-      if (department) s.cells[k].note = department;
+      s.cells[k] = { v: [...titles].join('\n\n'), fill, align: 'center', vertical: 'middle', wrap: true };
+      if (notes.size) s.cells[k].note = [...notes].join('\n');
+      if (sources.size) onSources?.(i, k, [...sources.values()]);
       if (autoFill) s.cells[k].autoFill = true;
       if (0.299 * r + 0.587 * g + 0.114 * b < 135) {
         s.cells[k].color = '#ffffff';

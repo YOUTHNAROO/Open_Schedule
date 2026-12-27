@@ -686,7 +686,7 @@ export function parseCellContentAdvanced(rawText, ctx) {
  *  - deptManagedSlots: 텍스트는 비어있으나 바탕색이 지정된 부서 관리 실 슬롯
  *  - colorSummary: 시트에서 발견된 바탕색별 통계
  */
-export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLines = [], colorMap = null, onSlot = null }) {
+export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLines = [], colorMap = null, onSlot = null, onEntry = null, preserveOverlaps = false }) {
   const { year: baseYear, month: baseMonth } = parseTabYearMonth(sheetName);
 
   const rawCommonBySlot = new Map();       // `${dayId}|${room}|${hour}` -> item
@@ -788,9 +788,12 @@ export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLine
       });
 
       for (const item of items) {
+        // The editor needs every matching activity before the legacy slot maps de-duplicate.
+        onEntry?.(c, r, item);
+        const identity = preserveOverlaps ? JSON.stringify([item.teamName, item.teacherName, item.strikethrough, item.sheetColor]) : '';
         if (item.kind === 'dated') {
           for (const h of item.hours) {
-            const dk = `${item.weekId}|${item.dayId}|${h}|${item.room}|${item.teamName}`;
+            const dk = `${item.weekId}|${item.dayId}|${h}|${item.room}|${item.teamName}` + identity;
             if (!datedMap.has(dk)) {
               datedMap.set(dk, {
                 ...item,
@@ -801,14 +804,14 @@ export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLine
           }
         } else if (item.kind === 'common') {
           for (const h of item.hours) {
-            const ck = `${item.dayId}|${item.room}|${h}`;
+            const ck = `${item.dayId}|${item.room}|${h}` + identity;
             if (!rawCommonBySlot.has(ck)) {
               rawCommonBySlot.set(ck, { ...item, hour: h });
             }
           }
         } else if (item.kind === 'weekend_regular') {
           for (const h of item.hours) {
-            const wk = `${item.dayId}|${item.room}|${h}`;
+            const wk = `${item.dayId}|${item.room}|${h}` + identity;
             if (!rawWeekendBySlot.has(wk)) {
               rawWeekendBySlot.set(wk, { ...item, hour: h });
             }
@@ -819,14 +822,16 @@ export function parseSheetMatrix({ sheetName, values, backgrounds = [], fontLine
   }
 
   // 같은 슬롯에 실제 일정이 있으면 빈 바탕색 슬롯은 제거
-  for (const k of rawCommonBySlot.keys()) deptSlotMap.delete(k);
-  for (const k of rawWeekendBySlot.keys()) deptSlotMap.delete(k);
+  for (const rows of [rawCommonBySlot, rawWeekendBySlot])
+    for (const { dayId, room, hour } of rows.values()) deptSlotMap.delete(dayId + '|' + room + '|' + hour);
 
   // 연속 시간대 병합 헬퍼 (fixed_schedules 용 startHour ~ endHour)
   const mergeSlotList = (slotMap) => {
     const byGroup = new Map();
     for (const item of slotMap.values()) {
-      const gk = `${item.dayId}|${item.room}`;
+      const gk = preserveOverlaps
+        ? JSON.stringify([item.dayId, item.room, item.teamName, item.teacherName, item.strikethrough, item.sheetColor])
+        : item.dayId + '|' + item.room;
       if (!byGroup.has(gk)) byGroup.set(gk, []);
       byGroup.get(gk).push(item);
     }

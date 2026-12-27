@@ -245,7 +245,7 @@ export function liveView({
     );
     body.append(actions);
   }
-  function invite(start, hasFile) {
+  function invite(start, hasFile, sharedSource) {
     modal(offline ? '공동 편집 체험' : '직원 공동 편집');
     const info = offline
       ? '같은 브라우저의 두 탭에서 함께 편집할 수 있습니다. 체험 내용은 이 기기에만 저장됩니다.'
@@ -255,8 +255,11 @@ export function liveView({
       el(
         'p',
         'live-info',
-        (hasFile ? '같은 원본 파일을 연 직원끼리 연결됩니다. 원본 파일은 전송하지 않습니다. ' : '') +
-          '기존 개인 초안은 따로 보관하며 공동 문서에 자동으로 올리지 않습니다.',
+        (sharedSource
+          ? '현재 공용 원본을 연 직원과 연결됩니다. '
+          : hasFile
+            ? '같은 원본 파일을 연 직원끼리 연결됩니다. 원본 파일은 전송하지 않습니다. '
+            : '') + '기존 개인 초안은 따로 보관하며 공동 문서에 자동으로 올리지 않습니다.',
       ),
     );
     const actions = el('div', 'actions');

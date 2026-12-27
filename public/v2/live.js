@@ -14,8 +14,10 @@ function cacheName(room, staff) {
 export function collaboration(hooks) {
   const { session, notice, location: where, reload, archive, identity, occupied } = hooks;
   const offline = session.offline;
-  const resumeKey =
-    'open-schedule-v2:sharing:' + (offline ? 'trial:' + window.location.pathname : session.initial.actor);
+  const resumeKey = () =>
+    'open-schedule-v2:sharing:' +
+    (offline ? 'trial:' + window.location.pathname : session.initial.actor) +
+    (archive() ? ':archive-' + archive().signature : '');
   let visible = true;
   let current,
     joining = false,
@@ -47,7 +49,7 @@ export function collaboration(hooks) {
   function show() {
     if (!current) {
       if (!where().page) return notice('월별 또는 주간 시간표를 먼저 여세요.');
-      return view.invite(start, !!archive());
+      return view.invite(start, !!archive(), !!archive()?.version);
     }
     const open =
       hooks.bundled || !archive()
@@ -146,7 +148,7 @@ export function collaboration(hooks) {
     const state = current;
     current = null;
     try {
-      sessionStorage.removeItem(resumeKey);
+      sessionStorage.removeItem(resumeKey());
     } catch {}
     clearTimeout(timer);
     if (state.busy) state.transport.close();
@@ -227,7 +229,8 @@ export function collaboration(hooks) {
     view.redraw();
     if (payload(current).moved) {
       try {
-        if (!archive() || hooks.bundled) sessionStorage.setItem(resumeKey, where().page);
+        if (!archive() || hooks.bundled || archive().version)
+          sessionStorage.setItem(resumeKey(), where().page);
       } catch {}
       schedule();
     }
@@ -265,10 +268,13 @@ export function collaboration(hooks) {
   function resume() {
     let page;
     try {
-      page = sessionStorage.getItem(resumeKey);
+      page = sessionStorage.getItem(resumeKey());
     } catch {}
     if (!page || !where().page) return;
-    if (!new URLSearchParams(window.location.search).has('week'))
+    const params = new URLSearchParams(window.location.search);
+    // The staff home always adds its calendar week, even while viewing an
+    // auxiliary tab. Only an explicit standalone week link overrides resume.
+    if (!params.has('week') || (archive()?.version && params.get('surface') === 'staff'))
       hooks.follow({ page, range: page.startsWith('week-') ? 'B2' : 'A1' });
     start();
   }

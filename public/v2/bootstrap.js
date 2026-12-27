@@ -59,6 +59,33 @@ async function start() {
     return;
   }
   requiresStaff = true;
+  const params = new URLSearchParams(location.search);
+  if (initial.workbookId && params.get('mode') !== 'full' && !params.has('personal')) {
+    gate.textContent = '직원 공용 원본의 시트를 불러오고 있습니다.';
+    try {
+      const [{ archiveReader }, { fromBase64 }, result] = await Promise.all([
+        import('./archive.js'),
+        import('./workbook-source.js'),
+        call('workbookRead'),
+      ]);
+      if (auth.currentUser?.uid !== user.uid) return;
+      session.source = archiveReader(fromBase64(result.base64));
+      session.source.version = initial.workbookId = result.workbookId;
+    } catch {
+      if (gate.querySelector('a')) return;
+      deny('공용 원본을 열지 못했습니다. 다시 시도하거나 개인 파일을 열어 주세요.');
+      const retry = document.createElement('a'),
+        local = document.createElement('a');
+      retry.textContent = '다시 시도';
+      retry.href = location.href;
+      const url = new URL(location.href);
+      url.searchParams.set('personal', '1');
+      local.href = url.href;
+      local.textContent = '개인 파일 열기';
+      gate.append(document.createElement('p'), retry, ' · ', local);
+      return;
+    }
+  }
   gate.remove();
   window.scheduleSession = session;
   document.body.hidden = false;

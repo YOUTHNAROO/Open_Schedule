@@ -171,14 +171,17 @@ export function installFind({ grid, focusGrid, sheet, read, go, selection, repla
   };
 }
 
-export function findInWorkbook({ modal, body, dialog, pages, openPage, go }, query = '') {
+export function findInWorkbook(
+  { modal, body, dialog, pages, openPage, go, includeHidden = false },
+  query = '',
+) {
   modal('전체 시트 검색');
   const form = make('form'),
     field = make('input'),
     search = make('button', '검색', 'primary');
   const info = make('p'),
     group = make('div', null, 'workbook-results');
-  field.placeholder = '수업명, 담당자, 예약 문구';
+  field.placeholder = '수업명, 담당자, 메모';
   field.ariaLabel = '전체 시트 검색어';
   field.value = query;
   form.className = 'workbook-search';
@@ -186,6 +189,7 @@ export function findInWorkbook({ modal, body, dialog, pages, openPage, go }, que
   const hidden = make('input'),
     label = make('label', null, 'include-hidden');
   hidden.type = 'checkbox';
+  hidden.checked = includeHidden;
   label.append(hidden, ' 숨김 탭 포함');
   if (pages.some((p) => p.hidden)) label.hidden = false;
   else label.hidden = true;
@@ -211,7 +215,9 @@ export function findInWorkbook({ modal, body, dialog, pages, openPage, go }, que
         const hits = [];
         for (const [k, c] of Object.entries(current.cells)) {
           const text = String(c.v ?? '');
-          if (text.toLowerCase().includes(term)) hits.push([k, text]);
+          const note = String(c.note ?? '');
+          if (text.toLowerCase().includes(term) || note.toLowerCase().includes(term))
+            hits.push([k, text + (note ? '  ·  메모  ' + note : '')]);
         }
         if (!hits.length) continue;
         count += hits.length;

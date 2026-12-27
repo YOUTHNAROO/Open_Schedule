@@ -399,3 +399,85 @@ test('다른 달을 참조하는 수식은 필요한 탭을 한 번만 읽고 �
   previous.cells.A1.v = '7';
   assert.equal(calculate([page], Parser, resolve)(page, 0, 0), 12);
 });
+
+import { inspectWorkbook, fromBase64, toBase64 } from '../public/v2/workbook-source.js';
+
+test('원본 전체 점검은 숨김 시트와 메모 전용 셀을 포함하고 오류가 난 탭을 알린다', async () => {
+  const one = blank('수업'),
+    two = blank('보조');
+  one.cells.B3 = { v: '창작 수업', note: '교구' };
+  one.cells.C3 = { v: '=SUM(A1:A2)' };
+  one.merges.B3 = [1, 2];
+  two.cells.B7 = { note: '메모만 작성' };
+  const source = {
+    tabs: [
+      { i: 0, name: one.name },
+      { i: 1, name: two.name, hidden: true },
+    ],
+    readTab: (i) => [one, two][i],
+  };
+  assert.deepEqual(await inspectWorkbook(source), { cells: 2, merges: 1, formulas: 1, notes: 2 });
+  assert.equal(await inspectWorkbook(source, (tab) => !tab.hidden), undefined);
+  source.readTab = (i) => {
+    if (i) throw Error('invalid');
+    return one;
+  };
+  await assert.rejects(inspectWorkbook(source), /보조 시트 확인 실패/);
+  const bytes = Uint8Array.from({ length: 50001 }, (_, i) => i % 256);
+  assert.deepEqual(fromBase64(toBase64(bytes)), bytes);
+});
+
+test('한 시간에 정규·날짜 지정 일정이 겹치면 원문 셀, 담당자, 메모와 개별 신청을 유지한다', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { v: '농구 (홍길동)', note: '공 준비' };
+  s.cells.B4 = { v: '11/2 미술 (김선생)\n\n요가 (이선생)', fill: '#fff2cc' };
+  const origins = new Map();
+  const week = archiveWeek(
+    '2026-W45',
+    [{ i: 0, month: '2026-11' }],
+    () => s,
+    Parser,
+    undefined,
+    (i, key, entries) => origins.set(i + ':' + key, entries),
+  );
+  const c = week.sheets[0].cells.B2;
+  assert.equal(c.fill, '#fff2cc');
+  assert.ok(c.note.includes('공 준비'));
+  assert.deepEqual(
+    origins.get('0:B2').map((e) => e.address),
+    ['B3', 'B4'],
+  );
+  assert.equal(origins.get('0:B2')[1].text, s.cells.B4.v);
+  const block = bookingBlock(week, [1, 1, 1, 2], null, calculate(week.sheets, Parser));
+  const events = expandBookings(block, block.text);
+  assert.deepEqual(
+    events.map((e) => [e.title, e.teacher]),
+    [
+      ['농구', '홍길동'],
+      ['미술', '김선생'],
+      ['요가', '이선생'],
+    ],
+  );
+  const p = preview(s, calculate([s], Parser));
+  assert.equal(p.commonSchedules.length, 2);
+  assert.equal(p.datedReservations.length, 1);
+});
+
+test('하나의 병합 활동은 주간 각 시간에서 같은 월별 원문으로 연결된다', () => {
+  const s = timetable('2026년 11월');
+  s.cells.B3 = { v: '기타 연습' };
+  s.merges.B3 = [1, 4];
+  const refs = [];
+  archiveWeek(
+    '2026-W45',
+    [{ i: 0, month: '2026-11' }],
+    () => s,
+    Parser,
+    undefined,
+    (i, k, sources) => refs.push([i, k, sources.map((c) => c.address)]),
+  );
+  assert.deepEqual(refs, [
+    [0, 'B2', ['B3']],
+    [0, 'B4', ['B3']],
+  ]);
+});

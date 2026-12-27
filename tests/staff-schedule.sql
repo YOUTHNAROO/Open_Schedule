@@ -87,3 +87,40 @@ begin
   assert jsonb_array_length(staff_schedule('B','discussions',a||'{"sheet":"week:2027-W02:5"}')->'threads')=0;
   assert (select count(*) from reservations)=1;
 end $$;
+
+-- A staff administrator publishes an immutable source. Loading the workbook
+-- is a separate operation so inbox polls never return the XLSX.
+insert into public.app_users(id,role,is_active,data) values ('publisher','admin',true,'{"userType":"staff"}');
+do $$
+declare
+  a jsonb;
+  b jsonb;
+  account text;
+  file jsonb:=jsonb_build_object('base64','UEsDBAECAwQ=');
+begin
+  assert not has_table_privilege('anon','staff_workbooks','SELECT');
+  assert not has_table_privilege('authenticated','staff_workbooks','INSERT');
+  assert not has_table_privilege('authenticated','staff_workbooks','SELECT');
+  foreach account in array array['admin','student','inactive','A'] loop
+    begin perform staff_schedule(account,'workbookPublish',file);
+      raise exception 'requires active staff admin';
+    exception when insufficient_privilege then null; end;
+  end loop;
+  a:=staff_schedule('publisher','workbookPublish',file);
+  assert a->>'workbookId' is not null;
+  assert staff_schedule('B','state','{}')->>'workbookId'=a->>'workbookId';
+  assert not (staff_schedule('B','state','{}') ? 'base64');
+  assert staff_schedule('B','workbookRead','{}')->>'base64'=file->>'base64';
+  foreach account in array array['admin','student','inactive'] loop
+    begin perform staff_schedule(account,'workbookRead','{}');
+      raise exception 'requires active staff';
+    exception when insufficient_privilege then null; end;
+  end loop;
+  assert staff_schedule('publisher','workbookPublish',file) ? 'error';
+  b:=staff_schedule('publisher','workbookPublish',file||jsonb_build_object('expected',a->>'workbookId'));
+  assert b->>'workbookId'<>a->>'workbookId';
+  assert (select count(*) from staff_workbooks where active)=1;
+  assert (select count(*) from staff_workbooks)=2;
+  assert staff_schedule('A','workbookRead','{}')->>'workbookId'=b->>'workbookId';
+  assert (select count(*) from reservations)=1;
+end $$;
