@@ -67,4 +67,16 @@ begin
   insert into app_settings values('webmaker_blocks','{"holidayTimes":[{"room":"체육관","date":"2027-01-01","hour":"12:00"}]}');
   assert staff_schedule('C','approve',b)->>'error' like '%휴일%';
   assert (select count(*) from reservations)=1;
+  a:='{"sheet":"week:2027-W02:4","address":"D3","message":"첫 댓글","uid":"other"}';
+  begin perform staff_schedule('student','comment',a); raise exception 'youth comment'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('admin','discussions',a); raise exception 'nonstaff'; exception when insufficient_privilege then null; end;
+  assert not has_table_privilege('anon','staff_cell_discussions','SELECT');
+  result:=staff_schedule('A','comment',a);
+  assert result#>>'{threads,0,messages,0,uid}'='A';
+  result:=staff_schedule('C','comment',a||'{"message":"답글"}');
+  assert jsonb_array_length(result#>'{threads,0,messages}')=2;
+  assert (staff_schedule('C','resolve',a)#>>'{threads,0,resolved}')='true';
+  assert (staff_schedule('A','reopen',a)#>>'{threads,0,resolved}')='false';
+  assert jsonb_array_length(staff_schedule('B','discussions',a||'{"sheet":"week:2027-W02:5"}')->'threads')=0;
+  assert (select count(*) from reservations)=1;
 end $$;

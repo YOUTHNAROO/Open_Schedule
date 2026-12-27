@@ -105,6 +105,31 @@ export function practiceSession(storageKey) {
     initial: state(),
     async call(action, p = {}) {
       const current = state();
+      if (['discussions', 'comment', 'resolve', 'reopen'].includes(action)) {
+        records.threads ??= {};
+        const threads = (records.threads[p.sheet] ??= []);
+        let t = threads.find((t) => t.address === p.address);
+        if (action === 'comment') {
+          if (!p.message?.trim()) throw Error('댓글 내용을 입력하세요.');
+          if (!t) {
+            t = { address: p.address, resolved: false, messages: [] };
+            threads.push(t);
+          }
+          t.messages.push({
+            name: people[actor],
+            uid: actor,
+            text: p.message.trim(),
+            at: new Date().toISOString(),
+          });
+          t.resolved = false;
+        } else if (action !== 'discussions' && t) t.resolved = action === 'resolve';
+        if (action !== 'discussions') {
+          try {
+            localStorage.setItem(storageKey, JSON.stringify(records));
+          } catch {}
+        }
+        return { actor, staff: true, threads: structuredClone(threads) };
+      }
       if (action === 'switch') actor = p.id;
       if (action === 'assign' && current.admin) {
         if (!p.staff.length && records.requests.some((r) => r.room === p.room && r.status === 'pending'))

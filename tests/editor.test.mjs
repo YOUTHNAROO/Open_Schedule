@@ -123,6 +123,7 @@ test('Excel 저장 후 재수입하면 날짜와 병합, 수식, 색상 유지',
   const doc = weeklyBook('2026-W53');
   doc.sheets[0].cells.B2 = { v: '연습', fill: '#fff2cc', bold: true };
   doc.sheets[0].cells.C2 = { v: '=2+2' };
+  doc.sheets[0].cells.D2 = { v: '예정', options: ['예정', '확정'], note: '예약 확인' };
   merge(doc.sheets[0], [1, 1, 1, 2]);
   const buffer = await exportFile(doc, Excel, calculate(doc.sheets, Parser));
   const loaded = await loadFile(
@@ -130,6 +131,8 @@ test('Excel 저장 후 재수입하면 날짜와 병합, 수식, 색상 유지',
     Excel,
     true,
   );
+  assert.deepEqual(loaded.sheets[0].cells.D2.options, ['예정', '확정']);
+  assert.equal(loaded.sheets[0].cells.D2.note, '예약 확인');
   assert.equal(loaded.week, '2026-W53');
   assert.equal(loaded.sheets[0].cells.B2.v, '연습');
   assert.equal(loaded.sheets[0].cells.B2.fill.toLowerCase(), '#fff2cc');
@@ -241,4 +244,158 @@ test('주간 선택 셀을 날짜로 변환하고 중복 신청, 승인, 충돌 
     (await demo.call('state')).requests.map((r) => r.status),
     ['rejected', 'approved'],
   );
+});
+
+import {
+  extendRange,
+  fillEdge,
+  fillInput,
+  rangeStats,
+  series,
+  toggleReference,
+  findMatches,
+} from '../public/v2/ranges.js';
+import { transpose } from '../public/v2/clipboard.js';
+import { shortcutFor } from '../public/v2/sheet-commands.js';
+
+test('숫자, 요일, 교시, 날짜, 시간 연속 채우기와 불규칙 입력의 반복', () => {
+  for (const [input, n, expected] of [
+    [['01', '03'], 3, '07'],
+    [['금요일', '토요일'], 3, '월요일'],
+    [['일', '월'], 2, '화'],
+    [['2028-02-27', '2028-02-28'], 2, '2028-02-29'],
+    [['23:00', '23:30'], 3, '00:30'],
+    [['2교시', '3교시'], -1, '1교시'],
+    [['교실01', '교실02'], 3, '교실04'],
+  ])
+    assert.equal(series(input)(n), expected);
+  assert.equal(series(['2', '5', '6']), undefined);
+  assert.equal(series(['수업 A', '수업 B']), undefined);
+  const s = blank('수업');
+  s.cells = { A3: { v: '5' }, A4: { v: '7' }, B3: { v: '=A3+$C$2' }, B4: { v: '=A4+$C$2' } };
+  extendRange(s, [0, 2, 1, 3], [0, 0, 1, 1], true);
+  assert.equal(s.cells.A1.v, '1');
+  assert.equal(s.cells.B2.v, '=A2+$C$2');
+  fillEdge(s, [1, 1, 3, 1], false);
+  assert.equal(s.cells.D2.v, '=C2+$C$2');
+  fillInput(s, [1, 1, 2, 3], '=A2+$A$1');
+  assert.equal(s.cells.C4.v, '=B4+$A$1');
+});
+test('병합된 시간표 복사와 전치, 불완전한 범위에 쓰기 전 중단', () => {
+  const s = blank('편집');
+  merge(s, [2, 2, 2, 3]);
+  const source = {
+    x: 0,
+    y: 0,
+    width: 1,
+    height: 2,
+    cells: { A1: { v: '합주', bold: true } },
+    merges: { A1: [1, 2] },
+  };
+  paste(s, [2, 2, 2, 3], '합주\n', source);
+  assert.equal(s.cells.C3.v, '합주');
+  assert.equal(s.cells.C4, undefined);
+  const transposed = transpose(source);
+  paste(s, [0, 0, 0, 0], '합주\t', transposed);
+  assert.deepEqual(s.merges.A1, [2, 1]);
+  const before = structuredClone(s);
+  assert.throws(() => paste(s, [1, 2, 2, 2], '앞\t뒤'));
+  assert.throws(() => extendRange(s, [2, 2, 2, 3], [2, 4, 2, 4], true));
+  assert.deepEqual(s, before);
+});
+test('값·서식·수식 붙여넣기를 구분하고 메모 유지', () => {
+  const source = { x: 0, y: 0, width: 1, height: 1, cells: { A1: { v: '=C1', bold: true } }, merges: {} };
+  const s = blank('시간표');
+  s.cells.B2 = { v: '수업', note: '예정', italic: true };
+  const apply = (mode) => paste(s, [1, 1, 1, 1], '42', source, mode);
+  apply('formats');
+  assert.deepEqual(s.cells.B2, { v: '수업', note: '예정', bold: true });
+  apply('formulas');
+  assert.equal(s.cells.B2.v, '=D2');
+  apply('values');
+  assert.deepEqual(s.cells.B2, { v: '42', note: '예정', bold: true });
+});
+test('셀 주소 고정 순환, 단축키와 한글 자판의 영문 키 위치', () => {
+  for (const [v, expected] of [
+    ['A1', '$A$1'],
+    ['$A$1', 'A$1'],
+    ['A$1', '$A1'],
+    ['$A1', 'A1'],
+  ])
+    assert.equal(toggleReference('=' + v, v.length + 1).value, expected);
+  assert.equal(toggleReference('="A1"', 3), undefined);
+  assert.equal(shortcutFor({ key: 'ㅇ', code: 'KeyD', ctrlKey: true }), 'fillDown');
+  assert.equal(shortcutFor({ key: 'm', code: 'KeyM', metaKey: true, altKey: true }), 'cellComment');
+  assert.equal(shortcutFor({ key: 'F2', shiftKey: true }), 'note');
+});
+test('수식 본문, 계산값과 범위로 찾기 및 선택 통계', () => {
+  const s = blank('수업');
+  s.cells = { A1: { v: '10' }, A2: { v: '=A1+5' }, B1: { v: '주말 수업' }, B2: { v: '수업' } };
+  const read = calculate([s], Parser);
+  assert.equal(findMatches(s, read, { term: '15' })[0].k, 'A2');
+  assert.equal(findMatches(s, read, { term: 'a1', formulas: true })[0].k, 'A2');
+  assert.deepEqual(
+    findMatches(s, read, { term: '수업', rect: [1, 0, 1, 0] }).map((t) => t.k),
+    ['B1'],
+  );
+  assert.deepEqual(
+    findMatches(s, read, { term: '수업', exact: true }).map((t) => t.k),
+    ['B2'],
+  );
+  assert.deepEqual(rangeStats(s, [0, 0, 1, 1], read), {
+    합계: 25,
+    평균: 12.5,
+    최소: 10,
+    최대: 15,
+    개수: 4,
+    '숫자 개수': 2,
+  });
+});
+test('연습용 직원 댓글과 답글을 예약과 분리하고 해결 상태와 주소 유지', async () => {
+  const store = new Map();
+  const old = Object.getOwnPropertyDescriptor(globalThis, 'localStorage');
+  Object.defineProperty(globalThis, 'localStorage', {
+    configurable: true,
+    value: { setItem: (k, v) => store.set(k, v), getItem: (k) => store.get(k) },
+  });
+  try {
+    const demo = practiceSession('threads');
+    const p = { sheet: 'week:2026-W50:2', address: 'B2' };
+    await demo.call('comment', { ...p, message: '연습' });
+    await demo.call('switch', { id: 'manager' });
+    const r = await demo.call('comment', { ...p, message: '답글' });
+    assert.deepEqual(
+      r.threads[0].messages.map((m) => m.uid),
+      ['applicant', 'manager'],
+    );
+    assert.equal((await demo.call('resolve', p)).threads[0].resolved, true);
+    assert.equal((await practiceSession('threads').call('reopen', p)).threads[0].resolved, false);
+    assert.equal((await demo.call('state')).requests.length, 0);
+    assert.equal((await demo.call('discussions', { sheet: 'week:2026-W50:3' })).threads.length, 0);
+  } finally {
+    if (old) Object.defineProperty(globalThis, 'localStorage', old);
+    else delete globalThis.localStorage;
+  }
+});
+
+test('다른 달을 참조하는 수식은 필요한 탭을 한 번만 읽고 다음 계산에 변경 반영', () => {
+  const page = blank('2027년 1월'),
+    previous = blank('2026년 12월');
+  page.cells.A1 = { v: "=SUM('2026년 12월'!A1:A2)" };
+  page.cells.B1 = { v: "='2026년 12월'!A2" };
+  previous.cells.A1 = { v: '3' };
+  previous.cells.A2 = { v: '5' };
+  let loads = 0;
+  const resolve = (name) => {
+    loads++;
+    assert.equal(name, previous.name);
+    return previous;
+  };
+  const read = calculate([page], Parser, resolve);
+  assert.equal(loads, 0);
+  assert.equal(read(page, 0, 0), 8);
+  assert.equal(read(page, 1, 0), 5);
+  assert.equal(loads, 1);
+  previous.cells.A1.v = '7';
+  assert.equal(calculate([page], Parser, resolve)(page, 0, 0), 12);
 });

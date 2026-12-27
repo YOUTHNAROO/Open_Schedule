@@ -950,3 +950,88 @@ body.platform {
     display: none !important;
   }
 }
+
+.platform #menu {
+  display: flex;
+  align-items: center;
+  flex: none;
+  background: #fff;
+  padding: 3px 10px;
+  height: 34px;
+  gap: 1px;
+  border-top: 1px solid var(--edge);
+}
+.platform #menu button {
+  font: 500 13px var(--font);
+  color: #34445b;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 5px;
+}
+.platform #menu button:hover,
+.platform #menu button.open {
+  background: #e5edf5;
+  color: #172337;
+}
+.platform #menu button[data-do='commands'] {
+  margin-left: auto;
+  color: #64748b;
+  gap: 6px;
+  font-size: 12px;
+}
+.platform #menu button[data-do='commands'] svg {
+  width: 16px;
+}
+.platform #tools {
+  margin: 0;
+}
+.platform #stat {
+  margin-left: auto;
+}
+.platform #interval {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.platform #tab-actions {
+  min-width: 0;
+}
+.platform #location {
+  max-width: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+@media (max-width: 655px) {
+  .platform #menu {
+    padding: 2px 4px;
+    height: 31px;
+  }
+  .platform #menu button {
+    font-size: 12px;
+    padding: 0 7px;
+  }
+  .platform #menu button[data-do='commands'] {
+    display: none;
+  }
+}
+@media print {
+  .platform #menu {
+    display: none !important;
+  }
+}
+
+.platform #menu #discussion-count {
+  margin-left: 6px;
+  white-space: nowrap;
+  color: #475c73;
+  background: #edf3fa;
+}
+.platform #menu #discussion-count.has-comments {
+  background: #fff1ca;
+  color: #814700;
+}
+.platform .jss_worksheet td[data-discussion]:not(.editor) {
+  background-image: linear-gradient(225deg, #f9ab00 50%, transparent 50%) !important;
+  background-size: 11px 11px !important;
+  background-position: top right !important;
+  background-repeat: no-repeat !important;
+}

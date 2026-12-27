@@ -157,6 +157,27 @@ export function archiveReader(bytes) {
       s.cells[key] = { ...xf?.style };
       if (v != null && v !== '') s.cells[key].v = v;
     }
+    for (const rule of all(root, 'dataValidation')) {
+      const text = first(rule, 'formula1')?.textContent;
+      if (attr(rule, 'type') !== 'list' || !/^"[^"]*"$/.test(text || '')) continue;
+      for (const k of (attr(rule, 'sqref') || '').split(/\s+/)) {
+        if (!/^[A-Z]+[1-9]\d*$/.test(k)) continue;
+        fit(k);
+        (s.cells[k] ??= {}).options = text.slice(1, -1).split(',');
+      }
+    }
+    const links = new Map(
+      all(xml(tab.path.replace(/([^/]+)$/, '_rels/$1.rels')), 'Relationship')
+        .filter((r) => attr(r, 'Type')?.endsWith('/hyperlink'))
+        .map((r) => [attr(r, 'Id'), attr(r, 'Target')]),
+    );
+    for (const item of all(root, 'hyperlink')) {
+      const k = attr(item, 'ref'),
+        url = links.get(attr(item, 'r:id'));
+      if (!/^[A-Z]+[1-9]\d*$/.test(k) || !/^https?:\/\/\S+$/i.test(url)) continue;
+      fit(k);
+      (s.cells[k] ??= {}).link = url;
+    }
     for (const path of relations(tab.path).values()) {
       if (!/\/comments\d*\.xml$/.test(path)) continue;
       for (const comment of all(xml(path), 'comment')) {
@@ -197,7 +218,7 @@ export function withDelta(base, diff) {
 
 // A booking written on the previous month's sheet can belong to the next
 // month. Regular classes, on the other hand, belong to the displayed month.
-export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser) {
+export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser, resolveTab) {
   const book = weeklyBook(id),
     dates = weekDays(id),
     months = new Map();
@@ -207,7 +228,7 @@ export function archiveWeek(id, tabs, load, parser = globalThis.FormulaParser) {
       const tab = tabs.find((t) => t.month === key);
       if (!tab || months.has(key)) continue;
       const sheet = load(tab.i);
-      months.set(key, preview(sheet, calculate([sheet], parser)));
+      months.set(key, preview(sheet, calculate([sheet], parser, resolveTab)));
     }
   let matched = false;
   for (const [i, date] of dates.entries()) {

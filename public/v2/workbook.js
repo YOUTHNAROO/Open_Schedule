@@ -38,7 +38,12 @@ export async function loadFile(file, ExcelJS, restore = false) {
           a = c.alignment || {};
         const value =
           c.value instanceof Date ? c.value.toISOString().slice(0, 10) : c.formula ? '=' + c.formula : c.text;
+        const rule = c.dataValidation,
+          expr = rule?.formulae?.[0];
+        const options =
+          rule?.type === 'list' && /^"[^"]*"$/.test(expr || '') ? expr.slice(1, -1).split(',') : null;
         setCell(sheet, addr(i - 1, r - 1), {
+          options,
           v: String(value ?? ''),
           link: /^https?:\/\//i.test(c.hyperlink || '') ? c.hyperlink : undefined,
           bold: f.bold,
@@ -53,7 +58,7 @@ export async function loadFile(file, ExcelJS, restore = false) {
           align: a.horizontal,
           vertical: a.vertical === 'middle' ? 'middle' : a.vertical,
           border: c.border?.bottom?.style ? 'all' : null,
-          note: typeof c.note === 'string' ? c.note : undefined,
+          note: typeof c.note === 'string' ? c.note : c.note?.texts?.map((t) => t.text).join(''),
           number: c.numFmt?.includes('%') ? 'percent' : c.numFmt?.includes('₩') ? 'won' : undefined,
         });
       });
@@ -105,6 +110,8 @@ export async function exportFile(doc, ExcelJS, read) {
         );
       cell.alignment = { horizontal: c.align, vertical: c.vertical || 'bottom', wrapText: c.wrap };
       if (c.note) cell.note = c.note;
+      if (c.options?.length)
+        cell.dataValidation = { type: 'list', allowBlank: true, formulae: ['"' + c.options.join(',') + '"'] };
       if (c.link) cell.value = { text: c.v, hyperlink: c.link };
       if (c.number || c.decimals != null) {
         const places = c.decimals ?? (c.number === 'percent' ? 2 : 0);

@@ -974,3 +974,188 @@ footer {
     display: none;
   }
 }
+
+.range-outline {
+  position: fixed;
+  border: 2px dashed var(--select);
+  background: color-mix(in srgb, var(--select) 7%, transparent);
+  pointer-events: none;
+  z-index: 18;
+}
+.quick-find {
+  position: fixed;
+  top: clamp(90px, 17vh, 165px);
+  right: 24px;
+  width: min(395px, calc(100vw - 20px));
+  padding: 8px;
+  background: #fff;
+  color: var(--ink);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 4px 17px #0f172a24;
+  z-index: 19;
+}
+.quick-find > div {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+}
+.quick-find > div + div {
+  margin-top: 6px;
+}
+.quick-find input:not([type='checkbox']) {
+  min-width: 0;
+  flex: 1;
+  height: 34px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 0 8px;
+  font-size: 13px;
+}
+.quick-find input:focus {
+  outline: 2px solid var(--select);
+  outline-offset: -1px;
+}
+.quick-find span {
+  color: #64748b;
+  font-size: 12px;
+  margin: 0 5px;
+  font-variant-numeric: tabular-nums;
+}
+.quick-find button {
+  border-radius: 6px;
+}
+.quick-find div:first-child button {
+  font-size: 18px;
+  width: 29px;
+}
+.quick-find div:nth-child(2) button {
+  font-size: 13px;
+  color: var(--blue);
+  padding: 0 9px;
+  background: var(--base);
+}
+.find-options {
+  flex-wrap: wrap;
+  padding: 3px 1px;
+}
+.find-options label {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 12px;
+  cursor: pointer;
+}
+.find-options input {
+  accent-color: var(--blue);
+}
+.jss_worksheet tbody td.find-hit {
+  background-color: #fff2ad !important;
+  color: #5a4000 !important;
+}
+.jss_worksheet tbody td.find-current {
+  outline: 2px solid #b45309;
+  outline-offset: -2px;
+  background-color: #ffdc78 !important;
+}
+#stat button {
+  height: 25px;
+  font-size: 12px;
+  color: var(--blue);
+  font-weight: 500;
+  background: var(--selected);
+  padding: 0 10px;
+  border-radius: 5px;
+}
+.jss_worksheet td[data-options]:not(.editor) {
+  position: relative;
+  padding-right: 19px !important;
+}
+.jss_worksheet td[data-options]:not(.editor)::after {
+  content: '';
+  position: absolute;
+  right: 5px;
+  top: calc(50% - 2px);
+  border: 5px solid transparent;
+  border-top-color: #64748b;
+  cursor: pointer;
+}
+#popup[hidden] {
+  display: none;
+}
+@media (max-width: 640px) {
+  .quick-find {
+    right: 10px;
+  }
+  .quick-find button {
+    min-width: 22px;
+  }
+}
+@media print {
+  .quick-find,
+  .range-outline {
+    display: none !important;
+  }
+}
+
+#dialog-body .workbook-search {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+#dialog-body .workbook-search input {
+  flex: 1;
+  min-width: 0;
+}
+#dialog-body input[type='checkbox'] {
+  width: 16px;
+  height: 16px;
+  vertical-align: middle;
+  accent-color: #1967d2;
+  margin: 4px 4px 4px 0;
+}
+#dialog-body .workbook-results,
+#dialog-body .thread-list {
+  max-height: 40vh;
+  overflow: auto;
+}
+#dialog-body .workbook-results summary {
+  cursor: pointer;
+  padding: 9px 4px;
+  font-weight: 600;
+  color: #185abc;
+}
+#dialog-body :is(.workbook-results, .thread-list) button {
+  display: block;
+  text-align: left;
+  width: 100%;
+  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 5px;
+  padding: 8px 12px;
+}
+#dialog-body .workbook-results details + details,
+#dialog-body .thread-list > * + * {
+  border-top: 1px solid #e8eaed;
+}
+#dialog-body .thread-list article {
+  padding: 12px 6px;
+}
+#dialog-body .thread-list :is(span, p) {
+  display: block;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  margin: 4px 0;
+}
+#dialog-body .discussion-info,
+#dialog-body .thread-list small {
+  color: #526070;
+  font-size: 12px;
+}
+#dialog-body .thread-list small {
+  margin-left: 8px;
+}
+#dialog-body .sheet-discussion textarea {
+  resize: vertical;
+}

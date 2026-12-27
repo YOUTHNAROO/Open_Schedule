@@ -33,10 +33,13 @@ export const platformMenus = {
   file: ['open', 'download', 'save', 'print'],
   context: [
     'commentRequest',
+    'cellComment',
+    'note',
     'cut',
     'copy',
     'paste',
     'pasteValues',
+    'specialPaste',
     'clear',
     'reset',
     'join',

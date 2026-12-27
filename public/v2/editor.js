@@ -1,3 +1,10 @@
+import { saveArchive } from './save-archive.js';
+import { editingMenu, shortcutFor, stamp } from './sheet-commands.js';
+import { extendRange, fillEdge, fillInput, rangeStats, visibleAnchors } from './ranges.js';
+import { installGestures } from './gestures.js';
+import { createDiscussion } from './discussion.js';
+import { installFind, findInWorkbook } from './find.js';
+import { toTable, fromTable, transpose } from './clipboard.js';
 import { ALL_ROOMS, DAYS, HOURS } from '../js/constants.js';
 import { formatIsoDate } from '../js/sheet-parser.js';
 import { setupStaff } from './staff.js';
@@ -90,6 +97,15 @@ function template(id) {
 function localMonth(id) {
   return withDelta(template(id), stored(prefix + 'month-' + id, true));
 }
+function resolveNamedTab(name) {
+  const tab = archive?.tabs.find((t) => t.name === name);
+  if (tab) return archiveTab(tab.i);
+  const match = /^(\d{4})년 (1[0-2]|[1-9])월$/.exec(name);
+  if (match) {
+    const id = match[1] + '-' + match[2].padStart(2, '0');
+    if (stored(prefix + 'month-' + id, true)) return localMonth(id);
+  }
+}
 function openMonth(date, redraw = true) {
   month = new Date(date.getFullYear(), date.getMonth(), 1);
   const id = monthKey(month),
@@ -144,7 +160,7 @@ function mountArchive(data) {
   let signature = 0;
   for (const n of data.bytes) signature = (Math.imul(signature, 31) + n) >>> 0;
   prefix = rootPrefix + 'archive-' + signature + ':';
-  archive = { ...data, cache: new Map([[first.i, sheet]]) };
+  archive = { ...data, signature, cache: new Map([[first.i, sheet]]) };
   const last = stored(prefix + 'view');
   if (last?.week && last.weekly) {
     week = last.week;
@@ -179,6 +195,7 @@ function archiveControls() {
     if (!lists['파일'].some((v) => v?.[0] === 'archiveIndex'))
       lists['파일'].push(
         null,
+        ['saveArchive', '수정본 전체 내려받기 (.xlsx)', 'file_download'],
         ['rawDownload', '원본 전체 내려받기', 'file_download'],
         ['archiveIndex', '전체 시트 목록', 'table_chart'],
       );
@@ -241,7 +258,13 @@ function initialWeek(id) {
         tabs.push({ month: m, i: m });
     }
   if (tabs.length)
-    weekBase = archiveWeek(id, tabs, (i) => (typeof i === 'string' ? localMonth(i) : archiveTab(i)));
+    weekBase = archiveWeek(
+      id,
+      tabs,
+      (i) => (typeof i === 'string' ? localMonth(i) : archiveTab(i)),
+      FormulaParser,
+      resolveNamedTab,
+    );
   else {
     const sample = demo && !bundled && id === getWeekId(new Date());
     weekBase = { ...weeklyBook(id, sample), sample };
@@ -298,7 +321,7 @@ let ws,
   refreshing = false,
   toastTimer,
   brush,
-  query = '',
+  statsMode = '합계',
   filter = false;
 const back = [],
   forward = [];
@@ -467,21 +490,18 @@ function syncSelection() {
   buttons.join.disabled = start === end;
   buttons.join.classList.toggle('active', !!sheet().merges[start]);
   buttons.brush.classList.toggle('active', !!brush);
-  let sum = 0,
-    n = 0,
-    count = 0;
-  if (start !== end)
-    each(sel, (k) => {
-      const v = sheet().cells[k]?.v;
-      if (v) {
-        count++;
-        if (Number.isFinite(+v)) {
-          sum += +v;
-          n++;
-        }
-      }
-    });
-  $('stat').textContent = n ? '합계: ' + Number(sum.toFixed(8)) : count > 1 ? '개수: ' + count : '';
+  const stats = $('stat');
+  stats.textContent = '';
+  if (start !== end && read) {
+    const results = rangeStats(sheet(), sel, read);
+    if (results.개수) {
+      const key = Object.hasOwn(results, statsMode) ? statsMode : '개수';
+      const summary = btn('statistics', '선택 영역 통계');
+      summary.textContent =
+        key + '  ' + results[key].toLocaleString('ko-KR', { maximumFractionDigits: 8 }) + ' ▾';
+      stats.append(summary);
+    }
+  }
 }
 let staffRequests = [];
 function markRequests(rows = staffRequests) {
@@ -518,7 +538,11 @@ function markRequests(rows = staffRequests) {
   }
 }
 function paint() {
-  read = calculate(book.sheets, FormulaParser);
+  read = calculate(
+    book.sheets,
+    FormulaParser,
+    book.monthId || book.tab != null ? resolveNamedTab : undefined,
+  );
   monthlyPlan = null;
   locations = new Map();
   if (book.monthId) {
@@ -556,12 +580,15 @@ function paint() {
     st.whiteSpace = c.wrap || (book.tab != null && c.v?.includes('\n')) ? 'pre-wrap' : 'pre';
     st.overflowWrap = c.wrap ? 'anywhere' : 'normal';
     if (c.border) st.setProperty('--br', c.border === 'all' ? 'inset 0 0 0 1px #333' : 'inset 0 -1px #333');
+    if (c.options?.length) td.dataset.options = '';
     if (c.note) {
       td.dataset.note = '';
       td.title = c.note;
     }
   }
   if (staffRequests.length) markRequests();
+  finder.refresh();
+  discussion?.paint();
 }
 function render(reset = false) {
   completion.close();
@@ -695,6 +722,7 @@ function render(reset = false) {
   select(sel);
   ws.content.scrollLeft = left;
   ws.content.scrollTop = top;
+  if (finder.visible) finder.refresh();
 }
 function resizeTitle() {
   $('measure').textContent = $('title').value || '제목 없음';
@@ -713,6 +741,7 @@ const toggle = (prop) => {
 };
 const style = (prop, value) => apply('서식 변경', (c) => ({ ...c, [prop]: value }));
 function source() {
+  visibleAnchors(sheet(), sel);
   const cells = {},
     merges = {};
   each(sel, (k) => {
@@ -724,6 +753,9 @@ function source() {
     if (cells[k]?.v) values[k] = { v: String(read(sheet(), x, y) ?? '') };
   });
   return structuredClone({
+    width: sel[2] - sel[0] + 1,
+    height: sel[3] - sel[1] + 1,
+    display: values,
     text: asTSV(sheet(), sel),
     values: asTSV({ cells: values }, sel),
     cells,
@@ -735,6 +767,7 @@ function source() {
 function copy(cut = false, event) {
   if (cut && isHeader(book, ...sel)) return notice('시간과 공간 이름은 고정되어 있습니다.');
   const value = source();
+  value.cut = cut;
   const startSheet = sheet(),
     selection = sel.join();
   const done = () => {
@@ -751,21 +784,32 @@ function copy(cut = false, event) {
     else notice('복사했습니다.');
   };
   if (event) {
-    event.clipboardData.setData('text/plain', value.text);
+    event.clipboardData.setData('text/plain', value.values);
+    event.clipboardData.setData('text/html', toTable(value));
     event.preventDefault();
     done();
   } else if (navigator.clipboard?.writeText)
     navigator.clipboard
-      .writeText(value.text)
+      .writeText(value.values)
       .then(done)
       .catch(() => notice('복사 단축키를 사용하세요. ' + meta + 'C'));
   else notice('복사 단축키를 사용하세요. ' + meta + 'C');
 }
-function insertText(text, valuesOnly = false) {
+function insertText(text, mode = 'all', html = '') {
   if (isHeader(book, ...sel)) return notice('시간표의 빈칸에서 붙여넣으세요.');
   const s = sheet();
-  if (valuesOnly && clip?.text === text) text = clip.values;
-  change('붙여넣기', () => paste(s, sel, text, !valuesOnly && clip?.text === text ? clip : null));
+  const local = clip && (clip.values === text || clip.text === text);
+  let from = local ? clip : mode !== 'values' && html ? fromTable(html) : null;
+  if (mode !== 'all' && mode !== 'values' && !from) return notice('편집기에서 범위를 먼저 복사하세요.');
+  if (mode === 'transpose') {
+    from = transpose(from);
+    mode = 'all';
+  }
+  if (from) text = mode === 'values' ? from.values : from.text;
+  change('붙여넣기', () => {
+    sel = paste(s, sel, text, from, mode);
+    if (local && from?.cut) clip = null;
+  });
 }
 function refreshTabs() {
   if (platform) {
@@ -841,6 +885,10 @@ function showList(name, anchor) {
       action,
       action === 'autocomplete' ? title + (completion.enabled ? ' 끄기' : ' 켜기') : title,
     );
+    if (action === 'note' && cell().note) {
+      b.textContent = '메모 수정';
+      b.ariaLabel = b.title = '메모 수정';
+    }
     if (ic) b.prepend(document.createRange().createContextualFragment(svg(ic)));
     if (shortcut) b.append(el('small', shortcut));
     popup.append(b);
@@ -927,7 +975,7 @@ function swatches(prop, anchor) {
 }
 
 const buttons = {};
-const menus = ['파일', '수정', '보기', '삽입', '서식', '데이터', '도구', '확장 프로그램', '도움말'];
+let menus = ['파일', '수정', '보기', '삽입', '서식', '데이터', '도구', '확장 프로그램', '도움말'];
 const lists = {
   파일: [
     ['new', '새 스프레드시트', 'note_add'],
@@ -1054,7 +1102,17 @@ const lists = {
   ],
 };
 function initTools() {
+  menus = editingMenu(lists, meta, platform);
+  if (platform) {
+    $('platform-title').querySelector('[data-do=파일]').remove();
+    $('tools').before($('menu'));
+  }
   menus.forEach((name) => $('menu').append(btn(name, name)));
+  if (platform) {
+    const comments = btn('comments', '시트 댓글');
+    comments.id = 'discussion-count';
+    $('menu').append(btn('commands', '메뉴 검색', svg('search') + '메뉴 검색'), comments);
+  }
   $('document-actions').append(
     btn('info', '로컬', null, 'local'),
     icon('star', '별표 표시', 'star_border'),
@@ -1119,7 +1177,8 @@ function initTools() {
     );
     lists['파일'] = platformMenus.file.map((id) => actions[id]);
     if (embedded) lists['파일'].unshift(['fromAdmin', '기존 주간 예약 불러오기', 'table_chart']);
-    actions.commentRequest = ['commentRequest', '댓글로 예약 신청', 'add_comment'];
+
+    actions.specialPaste = ['specialPaste', '선택하여 붙여넣기', 'content_paste_go', '›'];
     lists.context = platformMenus.context.map((id) => actions[id]);
     parts.forEach((b) => {
       if (b.dataset.do) buttons[b.dataset.do] = b;
@@ -1307,34 +1366,85 @@ function structure(name) {
     s[dim] += delta;
   });
 }
-function search(replace = false) {
-  const find = (term) => {
-    if (!term) return;
-    query = term;
-    const hits = Object.keys(sheet().cells).filter((k) =>
-      sheet().cells[k].v?.toLowerCase().includes(query.toLowerCase()),
-    );
-    if (!hits.length) return notice('검색 결과가 없습니다.');
-    go(hits[(hits.indexOf(first()) + 1) % hits.length]);
-    notice(hits.length + '개 찾음 · ' + meta + 'G로 다음 항목');
-  };
-  if (!replace) return ask('시트에서 찾기', [['검색어', query]], find, '찾기');
-  ask(
-    '찾기 및 바꾸기',
-    [
-      ['찾기', query],
-      ['바꿀 내용', ''],
-    ],
-    (term, to) => {
-      if (term)
-        change('모두 바꾸기', () => {
-          for (const [k, c] of Object.entries(sheet().cells))
-            if (c.v && !isHeader(book, ...coords(k)))
-              setCell(sheet(), k, { ...c, v: c.v.replaceAll(term, () => to) });
-        });
+function openWorkbookSearch() {
+  if (finder.visible) finder.close();
+  const monthly = book.tab != null || !!book.monthId;
+  const pages = monthly
+    ? (archive?.tabs || []).map((t) => ({ ...t, load: () => (book.tab === t.i ? sheet() : archiveTab(t.i)) }))
+    : book.sheets.map((s, i) => ({ i, name: s.name, load: () => s }));
+  if (monthly) {
+    const months = new Set(book.tab == null ? [book.monthId] : []);
+    for (const key of Object.keys(localStorage)) {
+      if (key.startsWith(prefix + 'month-')) months.add(key.slice((prefix + 'month-').length));
+    }
+    for (const id of [...months].sort()) {
+      if (!/^\d{4}-\d{2}$/.test(id) || pages.some((t) => t.month === id)) continue;
+      pages.push({
+        id,
+        name: template(id).name,
+        load: () => (book.monthId === id ? sheet() : localMonth(id)),
+      });
+    }
+  }
+  return findInWorkbook({
+    modal,
+    body,
+    dialog,
+    pages,
+    go,
+    openPage(p) {
+      if (monthly ? (p.id ? p.id === book.monthId : p.i === book.tab) : p.i === book.index) return;
+      if (p.id) return openMonth(new Date(p.id + '-01T00:00:00'));
+      if (monthly) return openArchiveTab(p.i);
+      switchTab(p.i);
     },
-    '모두 바꾸기',
-  );
+  });
+}
+const finder = installFind({
+  grid,
+  focusGrid,
+  sheet,
+  read: () => read,
+  go,
+  selection: () => sel,
+  replace(hits, options, to) {
+    const s = sheet();
+    const editable = hits.filter(
+      ({ x, y, k }) => !isHeader(book, x, y) && (options.formulas || !s.cells[k].v.startsWith('=')),
+    );
+    if (!editable.length) {
+      notice('고정 머리글이나 수식의 계산 결과는 바꿀 수 없습니다.');
+      return false;
+    }
+    const literal = options.term.replace(/[.*+?^$()|[\]\\{}]/g, '\\$&');
+    const pattern = new RegExp(literal, options.caseSensitive ? 'g' : 'gi');
+    change('찾기 및 바꾸기', () => {
+      for (const { k } of editable) {
+        const c = s.cells[k];
+        setCell(s, k, { ...c, v: c.v.replace(pattern, () => to) });
+      }
+    });
+    notice(editable.length + '개 셀을 바꿨습니다.');
+    return true;
+  },
+});
+installGestures({
+  grid,
+  bar: input,
+  selection: () => sel,
+  sheet,
+  dismiss: () => completion.close(),
+  extend({ from, target, vertical, all }, auto) {
+    if (isHeader(book, ...from) || isHeader(book, ...target))
+      return notice('시간과 공간 이름은 고정되어 있습니다.');
+    change('자동 채우기', () => {
+      extendRange(sheet(), from, target, vertical, auto);
+      sel = all;
+    });
+  },
+});
+function rangeInput(v) {
+  change('범위 채우기', () => fillInput(sheet(), sel, v, (x, y) => isHeader(book, x, y)));
 }
 function openCommandMenu() {
   modal('메뉴 검색');
@@ -1364,10 +1474,41 @@ function sortRows(desc) {
   );
   change('정렬', () => each(sel, (k, i, j) => setCell(s, k, old[addr(i, rows[j - y])] || {})));
 }
+async function downloadArchive() {
+  if (!archive) return;
+  persist();
+  if (!saved) throw Error('기기 저장 공간이 부족합니다. 현재 시트를 따로 내려받으세요.');
+  const changes = [];
+  for (const tab of archive.tabs) {
+    const diff = unpack(localStorage.getItem(prefix + 'tab-' + tab.i));
+    if (diff) changes.push({ tab, diff });
+  }
+  for (const key of Object.keys(localStorage).sort()) {
+    if (!key.startsWith(prefix + 'month-')) continue;
+    const id = key.slice((prefix + 'month-').length);
+    if (!/^\d{4}-\d{2}$/.test(id) || !Object.keys(unpack(localStorage.getItem(key)) || {}).length) continue;
+    const s = localMonth(id);
+    if (archive.tabs.some((t) => t.name === s.name)) continue;
+    const tab = {
+      i: archive.tabs.length + changes.length,
+      name: s.name,
+      path: 'xl/worksheets/month' + id + '.xml',
+      new: true,
+    };
+    changes.push({ tab, diff: delta(blank(s.name), s) });
+  }
+  notice('전체 시트를 준비하고 있습니다.');
+  const buffer = await saveArchive(archive, changes, ExcelJS, FormulaParser);
+  downloadBytes(buffer, '유스나루-월별-시간표-수정본.xlsx');
+  notice('월별 통합 문서를 내려받았습니다. 주간 예외는 해당 주에서 따로 내려받으세요.');
+}
 async function download() {
   const buffer = await exportFile(book, ExcelJS, read);
+  downloadBytes(buffer, book.title + '.xlsx');
+}
+function downloadBytes(buffer, name) {
   const a = el('a');
-  a.download = book.title + '.xlsx';
+  a.download = name;
   a.href = URL.createObjectURL(
     new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
   );
@@ -1407,7 +1548,9 @@ function visitMonth(date) {
   if (innerWidth <= 930) document.body.classList.add('show-dates');
 }
 function run(id, anchor, tabMenu = false) {
-  const [action, value] = id.split(':');
+  const split = id.indexOf(':');
+  const action = split < 0 ? id : id.slice(0, split),
+    value = split < 0 ? undefined : id.slice(split + 1);
   const s = sheet(),
     c = cell(),
     [x, y, r, b] = sel;
@@ -1419,8 +1562,97 @@ function run(id, anchor, tabMenu = false) {
     return value === undefined ? swatches(action, anchor) : style(action, value);
   if (['delRow', 'delCol', 'row', 'column'].includes(id)) return structure(id);
   switch (action) {
+    case 'statistics': {
+      const stats = rangeStats(s, sel, read);
+      lists.metrics = Object.entries(stats).map(([k, n]) => [
+        'metric:' + k,
+        k + '   ' + n.toLocaleString('ko-KR', { maximumFractionDigits: 8 }),
+        k === statsMode ? 'check' : null,
+      ]);
+      return showList('metrics', anchor);
+    }
+    case 'metric':
+      statsMode = value;
+      return syncSelection();
+    case 'stampDate':
+    case 'stampTime':
+      return rangeInput(stamp(action === 'stampTime'));
+    case 'fillDown':
+    case 'fillRight':
+      if (isHeader(book, x, y)) return notice('시간표 본문을 선택하세요.');
+      return change('범위 채우기', () => fillEdge(s, sel, action === 'fillDown'));
+    case 'selectAll':
+      return select([0, 0, s.cols - 1, s.rows - 1]);
+    case 'selectRow':
+      return select([0, y, s.cols - 1, b]);
+    case 'selectCol':
+      return select([x, 0, r, s.rows - 1]);
+    case 'contextHere':
+      return showList('context', ws.records[y][x].element);
+    case 'next':
+    case 'previous':
+      return finder.visible ? finder.move(action === 'next' ? 1 : -1) : finder.open();
+    case 'validation':
+      return ask(
+        '드롭다운 설정',
+        [['선택 항목', c.options?.join('\n') || '', true]],
+        (text) => {
+          const values = [
+            ...new Set(
+              text
+                .split(/\r?\n|,/)
+                .map((v) => v.trim())
+                .filter(Boolean),
+            ),
+          ];
+          if (
+            !values.length ||
+            values.join(',').length > 250 ||
+            values.some((v) => /^[=+\-@]/.test(v) || v.includes('"'))
+          )
+            throw Error('항목을 확인하세요. 전체 길이는 최대 250자입니다.');
+          style('options', values);
+        },
+        '적용',
+        '항목을 한 줄에 하나씩 입력하세요. 목록에 없는 값도 직접 입력할 수 있습니다.',
+      );
+    case 'removeValidation':
+      return style('options', null);
+    case 'pickOption':
+      return apply('드롭다운 선택', (old) => ({ ...old, v: c.options[+value] }));
+    case 'splitText': {
+      if (x !== r || isHeader(book, x, y)) throw Error('시간표 본문에서 한 열을 선택하세요.');
+      return ask(
+        '텍스트를 열로 분할',
+        [['구분 기호', ',']],
+        (delimiter) => {
+          if (!delimiter) throw Error('구분 기호를 입력하세요.');
+          change('텍스트 분할', () => {
+            for (let j = y; j <= b; j++) {
+              const current = s.cells[addr(x, j)]?.v;
+              if (!current || current.startsWith('=')) continue;
+              const pieces = current.split(delimiter);
+              if (x + pieces.length > s.cols || mergeKeys(s, [x, j, x + pieces.length - 1, j]).length)
+                throw Error('병합되지 않은 빈 열이 필요합니다.');
+              pieces.forEach((v, i) => {
+                const key = addr(x + i, j);
+                if (i && s.cells[key]?.v) throw Error('오른쪽에 있는 기존 내용을 먼저 옮겨 주세요.');
+                setCell(s, key, { ...s.cells[key], v: v.trim() });
+              });
+            }
+          });
+        },
+        '분할',
+      );
+    }
     case 'autocomplete':
       return notice(completion.toggle() ? '자동완성을 켰습니다.' : '자동완성을 껐습니다.');
+    case 'workbookSearch':
+      return openWorkbookSearch();
+    case 'cellComment':
+      return discussion?.open();
+    case 'comments':
+      return discussion?.open(true);
     case 'commentRequest':
       return workflow?.comment();
     case 'monthInput':
@@ -1429,18 +1661,10 @@ function run(id, anchor, tabMenu = false) {
       return openArchiveTab(+value);
     case 'archiveIndex':
       return archiveIndex();
-    case 'rawDownload': {
-      const a = el('a');
-      a.download = '유스나루-원본-전체.xlsx';
-      a.href = URL.createObjectURL(
-        new Blob([archive.bytes], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        }),
-      );
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 10000);
-      return;
-    }
+    case 'saveArchive':
+      return downloadArchive().catch((e) => notice('내려받기 실패 · ' + e.message));
+    case 'rawDownload':
+      return downloadBytes(archive.bytes, '유스나루-원본-전체.xlsx');
     case 'backToAdmin':
       return parent.postMessage({ type: 'schedule-editor:close' }, location.origin);
     case 'fromAdmin':
@@ -1514,7 +1738,17 @@ function run(id, anchor, tabMenu = false) {
           meta +
           'F / G　찾기 / 다음 결과\n' +
           meta +
-          'S　기기에 저장\n\n수식 예시　=SUM(A1:A5)',
+          'S　기기에 저장\n' +
+          meta +
+          'D / R　아래로 / 오른쪽으로 채우기\n' +
+          meta +
+          'Enter　선택 범위 채우기\nAlt + Enter　셀 안에서 줄바꿈\nF4　수식의 절대·상대 참조 전환\nShift + F2　메모 삽입 / 수정\n' +
+          meta +
+          'Alt + M　댓글 추가\n' +
+          meta +
+          '; / Shift + ;　날짜 / 시간 입력\n' +
+          meta +
+          'Shift + H　찾기 및 바꾸기\n\n수식 예시　=SUM(A1:A5)',
       );
     case 'commands':
       return openCommandMenu();
@@ -1558,11 +1792,26 @@ function run(id, anchor, tabMenu = false) {
       return copy(action === 'cut');
     case 'paste':
     case 'pasteValues':
+    case 'pasteFormats':
+    case 'pasteFormulas':
+    case 'transpose': {
+      const mode = {
+        paste: 'all',
+        pasteValues: 'values',
+        pasteFormats: 'formats',
+        pasteFormulas: 'formulas',
+        transpose: 'transpose',
+      }[action];
+      if (clip && mode !== 'all' && mode !== 'values') return insertText(clip.values, mode);
+      if (clip && !navigator.clipboard?.readText) return insertText(clip.values, mode);
       if (!navigator.clipboard?.readText) return notice('붙여넣기 단축키를 사용하세요. ' + meta + 'V');
       return navigator.clipboard
         .readText()
-        .then((txt) => insertText(txt, id === 'pasteValues'))
-        .catch(() => notice('붙여넣기 단축키를 사용하세요. ' + meta + 'V'));
+        .then((txt) => insertText(txt, mode))
+        .catch(() =>
+          clip ? insertText(clip.values, mode) : notice('붙여넣기 단축키를 사용하세요. ' + meta + 'V'),
+        );
+    }
     case 'join':
     case 'merge':
     case 'unmerge':
@@ -1603,7 +1852,7 @@ function run(id, anchor, tabMenu = false) {
       return ask('범위로 이동', [['셀 주소', address.value]], go, '이동');
     case 'replace':
     case 'search':
-      return search(id === 'replace');
+      return finder.open(id === 'replace');
     case 'grid':
       return grid.classList.toggle('no-lines');
     case 'formulaBar':
@@ -1624,7 +1873,15 @@ function run(id, anchor, tabMenu = false) {
       buttons.zooms.firstChild.nodeValue = value + '%';
       return render();
     case 'note':
-      return ask('메모', [['메모', c.note || '', true]], (text) => style('note', text), '저장');
+      return ask(
+        '메모 · ' + first(),
+        [['메모', c.note || '', true]],
+        (text) => {
+          if (!isHeader(book, ...sel)) change('메모 수정', () => setCell(s, first(), { ...c, note: text }));
+        },
+        '저장',
+        '내용을 비워 저장하면 메모가 삭제됩니다.',
+      );
     case 'link':
       return ask(
         '링크 삽입',
@@ -1821,6 +2078,11 @@ dialog.onclose = () => {
 document.addEventListener(
   'mousedown',
   (e) => {
+    if (finder.contains(e)) {
+      e.stopPropagation();
+      if (ws?.edition) ws.closeEditor(ws.edition[0], true);
+      return;
+    }
     if ($('staffDialog')?.open) {
       e.stopPropagation();
       return;
@@ -1863,6 +2125,14 @@ grid.addEventListener(
   },
   true,
 );
+grid.addEventListener('click', (e) => {
+  const td = e.target.closest('td[data-options]');
+  if (!td || ws.edition || td.getBoundingClientRect().right - e.clientX > 22) return;
+  const options = cell().options;
+  if (!options) return;
+  lists.optionItems = options.map((text, i) => ['pickOption:' + i, text, text === cell().v ? 'check' : null]);
+  showList('optionItems', td);
+});
 grid.addEventListener('mouseup', () => {
   if (!brush) return;
   const format = brush;
@@ -1885,7 +2155,11 @@ for (const type of ['copy', 'cut', 'paste'])
       e.preventDefault();
       e.stopImmediatePropagation();
       if (type === 'paste') {
-        insertText(e.clipboardData.getData('text/plain'), pasteOnly);
+        insertText(
+          e.clipboardData.getData('text/plain'),
+          pasteOnly ? 'values' : 'all',
+          e.clipboardData.getData('text/html'),
+        );
         pasteOnly = false;
       } else copy(type === 'cut', e);
     },
@@ -1898,6 +2172,11 @@ document.addEventListener(
       e.stopPropagation();
       return;
     }
+    if (finder.contains(e)) {
+      e.stopPropagation();
+      finder.key(e);
+      return;
+    }
     if (!ws || completion.keydown(e)) return;
     const k = e.key.toLowerCase(),
       cmd = e.ctrlKey || e.metaKey;
@@ -1907,6 +2186,28 @@ document.addEventListener(
     }
     if (dialog.open) {
       e.stopPropagation();
+      return;
+    }
+    if ((ws.edition || e.target === input) && k === 'enter' && (e.altKey || cmd)) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      const field = ws.edition ? ws.edition[0].querySelector('textarea') : input;
+      if (!field || field.readOnly) return;
+      const multiple = sel[0] !== sel[2] || sel[1] !== sel[3];
+      completion.close();
+      if (cmd && multiple && !e.altKey) {
+        const text = field.value;
+        if (ws.edition) ws.closeEditor(ws.edition[0], false);
+        else {
+          input.value = cell().v || '';
+          input.blur();
+        }
+        rangeInput(text);
+        focusGrid();
+      } else {
+        field.setRangeText('\n', field.selectionStart, field.selectionEnd, 'end');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      }
       return;
     }
     if ([input, address, $('title')].includes(e.target)) {
@@ -1943,43 +2244,35 @@ document.addEventListener(
       e.stopPropagation();
       return;
     }
-    const shortcut = {
-      b: 'bold',
-      i: 'italic',
-      u: 'underline',
-      z: e.shiftKey ? 'redo' : 'undo',
-      y: 'redo',
-      s: 'save',
-      p: 'print',
-      f: 'search',
-      o: 'open',
-      h: e.shiftKey ? 'replace' : '',
-      g: 'next',
-      k: 'link',
-    };
-    if (platform) delete shortcut.k;
-    if (cmd && ['c', 'v', 'x'].includes(k)) {
+    if (k === 'escape' && finder.visible) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return finder.close();
+    }
+    if (cmd && !e.shiftKey && !e.altKey && k === 'enter' && !cell().link) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      return rangeInput(cell().v || '');
+    }
+    const shortcut = shortcutFor(e);
+
+    if (!shortcut && cmd && ['c', 'v', 'x'].includes(k)) {
       pasteOnly = k === 'v' && e.shiftKey;
       e.stopImmediatePropagation();
       return;
     }
-    if (cmd && k === 'enter' && cell().link) {
+    if ((cmd || e.altKey) && k === 'enter' && cell().link) {
       e.preventDefault();
       e.stopImmediatePropagation();
       window.open(cell().link, '_blank', 'noopener,noreferrer');
       return;
     }
-    const action = cmd ? shortcut[k] : ['delete', 'backspace'].includes(k) ? 'clear' : null;
+    const action = shortcut || (['delete', 'backspace'].includes(k) ? 'clear' : null);
     if (action) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (action === 'next') {
-        const hits = Object.keys(sheet().cells).filter((k) =>
-          sheet().cells[k].v?.toLowerCase().includes(query.toLowerCase()),
-        );
-        if (hits.length && query) go(hits[(hits.indexOf(first()) + 1) % hits.length]);
-        else execute('search');
-      } else execute(action);
+      if (action === 'cellComment' && !platform) return execute('note');
+      execute(action, ws.records[sel[1]][sel[0]].element);
     }
   },
   true,
@@ -2023,11 +2316,38 @@ if (platform) {
       );
     });
 }
-let workflow;
+let workflow, discussion;
 initTools();
 if (platform) {
+  const staffSession = demo ? practiceSession(prefix + 'practice') : session;
+  discussion = createDiscussion({
+    session: staffSession,
+    grid,
+    dialog,
+    body,
+    modal,
+    go,
+    first,
+    notice,
+    context() {
+      const key = book.week
+        ? 'week:' + book.week + ':' + book.index
+        : archive && book.tab != null
+          ? 'archive:' + archive.signature + ':' + book.tab
+          : book.monthId
+            ? 'month:' + book.monthId
+            : null;
+      return {
+        key,
+        cell(k) {
+          const [x, y] = coords(k);
+          return ws?.records[y]?.[x]?.element;
+        },
+      };
+    },
+  });
   workflow = setupStaff(
-    demo ? practiceSession(prefix + 'practice') : session,
+    staffSession,
     (comment) => bookingBlock(book, sel, locations, read, comment),
     markRequests,
   );

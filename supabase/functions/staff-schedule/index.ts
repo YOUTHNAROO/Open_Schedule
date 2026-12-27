@@ -24,7 +24,18 @@ Deno.serve(async (req) => {
     const { idToken, action, payload } = await req.json();
     if (
       typeof idToken !== "string" || !idToken ||
-      !["state", "assign", "submit", "approve", "reject", "cancel"].includes(
+      ![
+        "state",
+        "assign",
+        "submit",
+        "approve",
+        "reject",
+        "cancel",
+        "discussions",
+        "comment",
+        "resolve",
+        "reopen",
+      ].includes(
         action,
       )
     ) return fail(400);

@@ -20,6 +20,16 @@ alter table public.staff_room_requests enable row level security;
 revoke all on public.staff_room_managers,public.staff_room_requests from public,anon,authenticated;
 grant select,insert,update,delete on public.staff_room_managers,public.staff_room_requests to service_role;
 
+-- Discussion messages are independent of private notes and booking requests.
+create table if not exists public.staff_cell_discussions (
+  sheet_key text not null, address text not null,
+  messages jsonb not null default '[]'::jsonb, resolved boolean not null default false,
+  updated_at timestamptz not null default now(),primary key(sheet_key,address)
+);
+alter table public.staff_cell_discussions enable row level security;
+revoke all on public.staff_cell_discussions from public,anon,authenticated;
+grant select,insert,update on public.staff_cell_discussions to service_role;
+
 create or replace function public.staff_schedule(p_uid text,p_action text,p_payload jsonb)
 returns jsonb language plpgsql security invoker set search_path=public,pg_temp as $$
 declare
@@ -29,6 +39,7 @@ declare
   item jsonb; req public.staff_room_requests%rowtype; manager text; target text;
   wk text; dy text; slot_key text; reservation jsonb; outcome jsonb; monthly jsonb;
   blocks jsonb;
+  doc_key text; cell_key text; message text;
   staff_names jsonb; managers jsonb; inbox jsonb; actor_name text;
 begin
   select * into actor from public.app_users where id=p_uid and is_active is true for share;
@@ -37,6 +48,27 @@ begin
   staff:=coalesce(actor.data->>'userType'='staff',false);
   actor_name:=coalesce(actor.display_name,actor.name,actor.username,p_uid);
   if not staff and not (admin and p_action in ('state','assign')) then raise insufficient_privilege; end if;
+  if p_action in ('discussions','comment','resolve','reopen') then
+    if not staff then raise insufficient_privilege; end if;
+    doc_key:=p_payload->>'sheet';
+    cell_key:=p_payload->>'address';
+    if coalesce(doc_key,'') !~ '^(week:[0-9]{4}-W[0-9]{2}:[0-6]|month:[0-9]{4}-[0-9]{2}|archive:[0-9]{1,10}:[0-9]{1,3})$'
+       or (p_action<>'discussions' and coalesce(cell_key,'') !~ '^[A-Z]{1,3}[1-9][0-9]{0,4}$') then
+      raise exception 'invalid discussion address';
+    end if;
+    if p_action='comment' then
+      message:=btrim(p_payload->>'message');
+      if coalesce(length(message),0) not between 1 and 2000 then raise exception 'invalid comment'; end if;
+      insert into public.staff_cell_discussions as d(sheet_key,address,messages)
+      values(doc_key,cell_key,jsonb_build_array(jsonb_build_object('name',actor_name,'uid',p_uid,'text',message,'at',clock_timestamp())))
+      on conflict(sheet_key,address) do update set messages=d.messages||excluded.messages,resolved=false,updated_at=now();
+    elsif p_action in ('resolve','reopen') then
+      update public.staff_cell_discussions set resolved=(p_action='resolve'),updated_at=now() where sheet_key=doc_key and address=cell_key;
+    end if;
+    select coalesce(jsonb_agg(jsonb_build_object('address',address,'messages',messages,'resolved',resolved) order by updated_at desc),'[]') into inbox
+      from public.staff_cell_discussions where sheet_key=doc_key;
+    return jsonb_build_object('actor',p_uid,'staff',staff,'threads',inbox);
+  end if;
   if p_action='assign' then
     if not admin then raise insufficient_privilege; end if;
     target:=p_payload->>'room';

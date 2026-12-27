@@ -95,47 +95,87 @@ export function offsetFormula(v, dx, dy) {
     },
   );
 }
-export function paste(sheet, rect, text, source) {
+export function paste(sheet, rect, text, source, mode = 'all') {
   const [x, y, r, b] = rect;
   const data = parseTSV(text);
-  const w = Math.max(...data.map((row) => row.length)),
-    h = data.length;
-  const single = w * h === 1,
-    sameMerge =
-      sheet.merges[addr(x, y)] &&
-      mergeKeys(sheet, rect).length === 1 &&
-      bounds(addr(x, y), sheet.merges[addr(x, y)]).join() === rect.join();
-  if (single && sameMerge) {
-    const key = addr(x, y);
-    setCell(sheet, key, { ...sheet.cells[key], v: data[0][0] });
-    return;
-  }
+  const w = source?.width || Math.max(...data.map((row) => row.length)),
+    h = source?.height || data.length;
   const width = (r - x + 1) % w === 0 ? r - x + 1 : w,
     height = (b - y + 1) % h === 0 ? b - y + 1 : h;
   if (x + width > sheet.cols || y + height > sheet.rows)
     throw Error('붙여넣기 전에 행이나 열을 더 추가하세요.');
   const target = [x, y, x + width - 1, y + height - 1];
-  if (mergeKeys(sheet, target).length) throw Error('붙여넣을 범위의 병합을 먼저 해제하세요.');
+  const covered = new Set(),
+    spans = {};
+  const full = source && mode === 'all';
+  for (const key of mergeKeys(sheet, target)) {
+    const box = bounds(key, sheet.merges[key]);
+    if (box[0] < x || box[1] < y || box[2] > target[2] || box[3] > target[3])
+      throw Error('병합된 셀 전체에 붙여넣으세요.');
+    each(box, (k) => {
+      if (k !== key) covered.add(k);
+    });
+  }
+  const writes = [];
   each(target, (k, i, j) => {
     const u = (i - x) % w,
       t = (j - y) % h;
-    if (source) {
-      const key = addr(source.x + u, source.y + t);
-      const original = source.cells[key] || {};
-      setCell(sheet, k, { ...original, v: offsetFormula(original.v, i - u - source.x, j - t - source.y) });
-      if (source.merges[key]) sheet.merges[k] = source.merges[key];
-    } else setCell(sheet, k, { ...sheet.cells[k], v: data[t][u] ?? '' });
+    const key = source ? addr(source.x + u, source.y + t) : null;
+    const original = source?.cells[key] || {};
+    const old = sheet.cells[k] || {};
+    const span = source?.merges[key];
+    if (covered.has(k)) {
+      if ((w > 1 || h > 1) && (original.v || span || (!source && data[t][u])))
+        throw Error('병합된 칸에 여러 값이 겹칩니다.');
+      return;
+    }
+    if (full && span) {
+      if (
+        i + span[0] > x + width ||
+        j + span[1] > y + height ||
+        (sheet.merges[k] && sheet.merges[k].join() !== span.join())
+      )
+        throw Error('병합 크기가 다릅니다.');
+      each(bounds(k, span), (a) => {
+        if (a !== k && sheet.merges[a]) throw Error('병합 범위가 겹칩니다.');
+      });
+      spans[k] = [...span];
+    }
+    let next = { ...old };
+    if (!source) next.v = data[t][u] ?? '';
+    else if (mode === 'formats') {
+      const { v, note, link, ...style } = original;
+      next = { ...style, v: old.v, note: old.note, link: old.link };
+    } else if (mode === 'values') next.v = data[t]?.[u] ?? '';
+    else {
+      const v = source.cut ? original.v : offsetFormula(original.v, i - u - source.x, j - t - source.y);
+      if (mode === 'formulas') {
+        if (!v?.startsWith('=')) return;
+        next.v = v;
+      } else next = { ...original, v };
+    }
+    writes.push([k, next]);
   });
+  for (const [k, c] of writes) setCell(sheet, k, c);
+  Object.assign(sheet.merges, spans);
+  return target;
 }
 
 export const numeric = (v) =>
   typeof v === 'string' && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/.test(v) ? Number(v) : v;
-export function calculate(sheets, Parser) {
+export function calculate(sheets, Parser, resolveTab) {
+  // Load other months only when a formula refers to them. This cache lasts
+  // for a single calculation pass, so edits invalidate dependent results.
+  const pages = new Map(sheets.map((page) => [page.name, page]));
+  function byName(name) {
+    if (!pages.has(name) && resolveTab) pages.set(name, resolveTab(name));
+    return pages.get(name);
+  }
   const cache = new Map(),
     active = new Set(),
     parsers = [];
   function read({ sheet, row, col }) {
-    const page = sheets.find((s) => s.name === sheet);
+    const page = byName(sheet);
     if (!page || col < 1 || row < 1 || col > page.cols || row > page.rows) return '#REF!';
     const key = addr(col - 1, row - 1),
       id = sheet + '!' + key;
@@ -158,7 +198,7 @@ export function calculate(sheets, Parser) {
     return result;
   }
   function range({ sheet, from, to }) {
-    const page = sheets.find((s) => s.name === sheet);
+    const page = byName(sheet);
     if (!page) throw Error('#REF!');
     const rows = [];
     for (let row = from.row; row <= Math.min(to.row, page.rows); row++) {
