@@ -190,7 +190,7 @@ function canEditReservation(res) {
 function openReservationDetails(hour, room) {
     const { key, res } = getReservationByContext(hour, room);
     if (!res) return;
-    S.selectedReservationContext = { hour, room, key };
+    S.selectedReservationContext = { hour, room, key, week: S.currentWeekId, day: S.activeDay, booking: { ...res } };
     renderReservationDetails();
     showModal('reservation-detail-drawer');
 }
@@ -198,7 +198,47 @@ function openReservationDetails(hour, room) {
 function closeReservationDetails() {
     S.selectedReservationContext = null;
     hideModal('reservation-detail-drawer');
+    const content = document.getElementById('reservation-detail-content');
+    content?.querySelectorAll('input, textarea').forEach(el => el._dropdown?.remove());
+    content?.replaceChildren();
 }
+
+// Refresh only the discussion on realtime updates. Unsaved memo and reason
+// fields must survive when another person comments on the same booking.
+function refreshDetailComments() {
+    const context = S.selectedReservationContext;
+    const list = document.getElementById('detail-comments-list');
+    if (!context || !list) return;
+    const res = S.reservations[context.key];
+    if (!res || res.id !== context.booking.id || context.week !== S.currentWeekId || context.day !== S.activeDay) {
+        closeReservationDetails();
+        return;
+    }
+    document.getElementById('detail-comment-count').textContent = (res.comments || []).filter(c => !c.isLog).length + '개';
+    list.innerHTML = `
+                ${(res.comments || []).length === 0
+                    ? `<p class="text-xs text-slate-400 text-center py-3">아직 댓글이 없습니다.</p>`
+                    : (res.comments || []).map(c => c.isLog
+                        ? `<div class="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
+                            <i data-lucide="git-commit-horizontal" class="w-3 h-3 text-slate-400 mt-0.5 shrink-0"></i>
+                            <div class="flex-1 min-w-0">
+                                <span class="text-[10px] text-slate-500 leading-relaxed">${esc(c.text)}</span>
+                                <span class="text-[9px] text-slate-400 ml-1.5">${esc(c.author)} · ${formatTime(c.createdAt)}</span>
+                            </div>
+                        </div>`
+                        : `<div class="bg-white border border-slate-100 rounded-xl px-3 py-2.5 shadow-sm">
+                            <div class="flex items-center gap-1.5 mb-1">
+                                <span class="w-5 h-5 rounded-full bg-teal-100 text-teal-700 text-[9px] font-bold flex items-center justify-center shrink-0">${esc((c.author||'?')[0])}</span>
+                                <span class="text-[11px] font-bold text-slate-700">${esc(c.author || '알 수 없음')}</span>
+                                <span class="text-[9px] text-slate-400 ml-auto">${formatTime(c.createdAt)}</span>
+                            </div>
+                            <p class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed pl-6">${renderTagged(esc(c.text || ''))}</p>
+                        </div>`
+                    ).join('')}
+    `;
+    lucide.createIcons();
+}
+window.refreshDetailComments = refreshDetailComments;
 
 function renderReservationDetails() {
     const content = document.getElementById('reservation-detail-content');
@@ -217,9 +257,10 @@ function renderReservationDetails() {
     const admin = isAdmin();
     const isOwner = S.currentUser && S.currentUser.id === res.userId;
     const isTeamMember = S.currentUser && (S.currentUser.allowedTeams || []).includes(res.teamId);
-    const fullEditable = admin && !res.isFixed;
-    const noteEditable = (admin || isOwner || isTeamMember) && !res.isFixed;
-    const cancellable = canEditReservation(res);
+    const locked = res.locked || (res.source && res.source !== 'internal');
+    const fullEditable = admin && !res.isFixed && !locked;
+    const noteEditable = (admin || (isOwner && S.currentUser.userType === 'staff') || isTeamMember) && !res.isFixed && !locked;
+    const cancellable = !locked && canEditReservation(res);
     const sheetColor = normalizeColor(res.sheetColor);
     const _localTeamId = team ? team.id : 'external';
     const teamOptions = [
@@ -328,13 +369,13 @@ function renderReservationDetails() {
             <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1.5">예약 사유</label>
                 <div class="relative">
-                    <textarea id="detail-note" ${noteEditable ? '' : 'disabled'} rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 사유 / 목적">${esc(res.note || '')}</textarea>
+                    <textarea id="detail-note" maxlength="120" aria-label="예약 사유" ${noteEditable ? '' : 'disabled'} rows="2" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="예약 사유 / 목적">${esc(res.note || '')}</textarea>
                 </div>
             </div>
             <div>
                 <label class="block text-xs font-bold text-slate-600 mb-1.5">메모</label>
                 <div class="relative">
-                    <textarea id="detail-memo" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="추가 메모 (@로 태그)">${esc(res.memo || '')}</textarea>
+                    <textarea id="detail-memo" maxlength="200" aria-label="메모" ${noteEditable ? '' : 'disabled'} rows="3" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none disabled:bg-slate-50 disabled:text-slate-400" placeholder="추가 메모 (@로 태그)">${esc(res.memo || '')}</textarea>
                 </div>
             </div>
             ${res.isFixed ? `<div class="rounded-lg bg-blue-50 border border-blue-100 text-blue-700 text-xs px-3 py-2">고정 일정은 관리자 고정 일정 메뉴에서 수정할 수 있습니다.</div>` : ''}
@@ -351,40 +392,21 @@ function renderReservationDetails() {
             <div class="flex items-center gap-2 mb-3">
                 <i data-lucide="message-circle" class="w-3.5 h-3.5 text-slate-400"></i>
                 <span class="text-xs font-bold text-slate-600">댓글</span>
-                <span class="text-[10px] text-slate-400 ml-auto">${(res.comments || []).filter(c => !c.isLog).length}개</span>
+                <span class="text-[10px] text-slate-400 ml-auto" id="detail-comment-count"></span>
             </div>
-            <div id="detail-comments-list" class="space-y-2 mb-3 max-h-52 overflow-y-auto">
-                ${(res.comments || []).length === 0
-                    ? `<p class="text-xs text-slate-400 text-center py-3">아직 댓글이 없습니다.</p>`
-                    : (res.comments || []).map(c => c.isLog
-                        ? `<div class="flex items-start gap-2 px-2 py-1.5 rounded-lg bg-slate-50 border border-slate-100">
-                            <i data-lucide="git-commit-horizontal" class="w-3 h-3 text-slate-400 mt-0.5 shrink-0"></i>
-                            <div class="flex-1 min-w-0">
-                                <span class="text-[10px] text-slate-500 leading-relaxed">${esc(c.text)}</span>
-                                <span class="text-[9px] text-slate-400 ml-1.5">${esc(c.author)} · ${formatTime(c.createdAt)}</span>
-                            </div>
-                        </div>`
-                        : `<div class="bg-white border border-slate-100 rounded-xl px-3 py-2.5 shadow-sm">
-                            <div class="flex items-center gap-1.5 mb-1">
-                                <span class="w-5 h-5 rounded-full bg-teal-100 text-teal-700 text-[9px] font-bold flex items-center justify-center shrink-0">${esc((c.author||'?')[0])}</span>
-                                <span class="text-[11px] font-bold text-slate-700">${esc(c.author || '알 수 없음')}</span>
-                                <span class="text-[9px] text-slate-400 ml-auto">${formatTime(c.createdAt)}</span>
-                            </div>
-                            <p class="text-xs text-slate-700 whitespace-pre-wrap leading-relaxed pl-6">${renderTagged(esc(c.text || ''))}</p>
-                        </div>`
-                    ).join('')}
-            </div>
-            ${S.currentUser ? `
+            <div id="detail-comments-list" class="space-y-2 mb-3 max-h-52 overflow-y-auto"></div>
+            ${S.currentUser && !res.isFixed ? `
             <div class="flex gap-2 items-end">
                 <div class="relative flex-1">
-                    <textarea id="detail-comment-input" rows="2" placeholder="댓글 입력... (@로 태그)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
+                    <textarea id="detail-comment-input" maxlength="300" rows="2" placeholder="댓글 입력... (@로 태그)" class="w-full px-3 py-2 text-sm border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-teal-400 resize-none"></textarea>
                 </div>
-                <button id="detail-comment-submit" class="px-3 py-2 bg-teal-600 text-white text-xs font-bold rounded-xl hover:bg-teal-700 transition-colors shrink-0 flex items-center gap-1">
+                <button id="detail-comment-submit" aria-label="댓글 등록" class="px-3 py-2 bg-teal-600 text-white text-xs font-bold rounded-xl hover:bg-teal-700 transition-colors shrink-0 flex items-center gap-1">
                     <i data-lucide="send" class="w-3.5 h-3.5"></i>
                 </button>
             </div>` : ''}
         </div>
     `;
+    refreshDetailComments();
     document.getElementById('reservation-detail-close')?.addEventListener('click', closeReservationDetails);
     document.getElementById('reservation-detail-save')?.addEventListener('click', updateReservationDetails);
     document.getElementById('reservation-detail-cancel')?.addEventListener('click', () => cancelReservation(hour, room));
@@ -435,6 +457,7 @@ function renderReservationDetails() {
         try {
             await addComment(key, text);
             commentInput.value = '';
+            if (S.selectedReservationContext?.key === key) refreshDetailComments();
         } catch(e) { showToast('댓글 등록 실패: ' + e.message, 'error'); }
         finally { btn.disabled = false; }
     });
@@ -443,11 +466,13 @@ function renderReservationDetails() {
     });
     setupPersonTagInput(document.getElementById('detail-user-name'));
     setupTagInput(document.getElementById('detail-note'));
+    setupTagInput(document.getElementById('detail-memo'));
     setupTagInput(document.getElementById('detail-comment-input'));
     lucide.createIcons();
 }
 
 function renderTable() {
+    window.dispatchEvent(new Event('schedule:rows'));
     renderTableHeader();
     renderRoomFilterTabs();
     const body = document.getElementById('schedule-body');
@@ -633,7 +658,7 @@ function renderSideLogs() {
     let logs = S.activityLogs;
     if (S.currentUser) {
         if (S.logFilter === 'my-res') {
-            logs = S.activityLogs.filter(log => log.userId === S.currentUser.id && log.action === '예약_생성');
+            logs = S.activityLogs.filter(log => log.userId === S.currentUser.id && ['예약_생성','예약_신청'].includes(log.action));
         } else if (S.logFilter === 'my-cancel') {
             logs = S.activityLogs.filter(log => log.action === '예약_강제취소' && log.before?.userId === S.currentUser.id);
         }
@@ -655,10 +680,10 @@ function renderSideLogs() {
         const noteHtml = note ? `<div class="text-[9px] text-teal-600 mt-1 flex items-center gap-1 bg-teal-50/50 border border-teal-100 px-1.5 py-0.5 rounded max-w-full truncate" title="${esc(note)}"><i data-lucide="message-square" class="w-2.5 h-2.5 flex-shrink-0"></i>${esc(note)}</div>` : '';
         return `<div class="p-2 rounded-lg border border-slate-100 bg-white">
             <div class="flex items-center gap-1 flex-wrap">
-                <span class="text-[10px] font-bold text-slate-700">${log.displayName || log.username}</span>
-                <span class="text-[9px] px-1.5 py-0.5 rounded font-bold ${col}">${log.action}</span>
+                <span class="text-[10px] font-bold text-slate-700">${esc(log.displayName || log.username)}</span>
+                <span class="text-[9px] px-1.5 py-0.5 rounded font-bold ${col}">${esc(log.action)}</span>
             </div>
-            <p class="text-[10px] text-slate-500 mt-0.5 truncate">${log.target}</p>
+            <p class="text-[10px] text-slate-500 mt-0.5 truncate">${esc(log.target)}</p>
             ${noteHtml}
             <p class="text-[9px] text-slate-400 mt-0.5">${time}</p>
         </div>`;
@@ -711,6 +736,7 @@ function openRequestQueueDetails(hour, room) {
                     ${dept}
                 </div>
                 <p class="text-[10px] text-slate-400 mt-0.5">${esc(r.userName || '')}${timeStr ? ` · ${timeStr}` : ''}</p>
+                ${admin || myReq ? [r.note && '예약 사유 · ' + r.note, r.memo && '메모 · ' + r.memo].filter(Boolean).map(t => `<p class="text-xs whitespace-pre-wrap break-all">${esc(t)}</p>`).join('') : ''}
             </div>
             ${adminBtns}
         </div>`;

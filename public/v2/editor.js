@@ -13,6 +13,7 @@ import { installFind, findInWorkbook } from './find.js';
 import { toTable, fromTable, transpose } from './clipboard.js';
 import { ALL_ROOMS, DAYS, HOURS } from '../js/constants.js';
 import { formatIsoDate } from '../js/sheet-parser.js';
+import { selectedBooking, showBookings } from './booking-details.js';
 import { setupStaff } from './staff.js';
 import { bookingBlock, practiceSession } from './requests.js';
 import { attachCompletion, buildCandidates } from './autocomplete.js';
@@ -432,6 +433,11 @@ if (platform) {
   const details = btn('cellContents', '셀 내용');
   details.id = 'cell-contents';
   $('formula').append(details);
+  if (staffHome && !demo) {
+    const booking = btn('bookingDetails', '예약 상세 · 메모', '예약 상세');
+    booking.id = 'booking-details';
+    $('formula').append(booking);
+  }
   if (bundled) mountArchive(archiveReader(fromBase64(bundled)));
   else if (session?.source) {
     mountArchive(session.source);
@@ -705,6 +711,13 @@ function syncSelection() {
       .join(' · ');
   }
   if (platform) {
+    const booking = $('booking-details');
+    if (booking) {
+      booking.hidden = !slot && !(book.week && x && y);
+      const status = ws?.records[y]?.[x]?.element.dataset.booking;
+      booking.textContent = status?.includes('메모') ? '예약 메모' : '예약 상세';
+      booking.title = status || '예약 상세 · 메모';
+    }
     const details = $('cell-contents'),
       sourceCount = sourcesForSelection().length;
     details.hidden = !sourceCount && !cur.v && !cur.note;
@@ -735,7 +748,8 @@ function syncSelection() {
     }
   }
 }
-let staffRequests = [];
+let staffRequests = [],
+  bookings;
 function markRequests(rows = staffRequests) {
   staffRequests = rows;
   if (!ws) return;
@@ -826,6 +840,7 @@ function paint() {
     }
   }
   if (staffRequests.length) markRequests();
+  if (bookings) showBookings(book, ws, bookings);
   finder.refresh();
   discussion?.paint();
 }
@@ -1070,6 +1085,8 @@ function refreshTabs() {
         { type: 'staff-sheet:date', week: book.week, day: DAYS[book.index].id },
         location.origin,
       );
+    else if (staffHome)
+      parent.postMessage({ type: 'staff-sheet:month', month: book.monthId }, location.origin);
     archiveControls();
     return;
   }
@@ -1436,6 +1453,7 @@ function initTools() {
 
     actions.specialPaste = ['specialPaste', '선택하여 붙여넣기', 'content_paste_go', '›'];
     lists.context = platformMenus.context.map((id) => actions[id]);
+    if (staffHome && !demo) lists.context.unshift(['bookingDetails', '예약 상세 · 메모', 'table_chart']);
     parts.forEach((b) => {
       if (b.dataset.do) buttons[b.dataset.do] = b;
     });
@@ -1934,6 +1952,17 @@ function run(id, anchor, tabMenu = false) {
       return discussion?.open();
     case 'comments':
       return discussion?.open(true);
+    case 'bookingDetails': {
+      if (staffHome && !demo)
+        parent.postMessage(
+          {
+            type: 'staff-sheet:details',
+            ...selectedBooking(book, locations, sel),
+          },
+          location.origin,
+        );
+      return;
+    }
     case 'commentRequest':
       return workflow?.comment();
     case 'monthInput':
@@ -2846,6 +2875,13 @@ if (staffHome && platform && !demo) {
       if (data.visible) window.dispatchEvent(new Event('resize'));
       return;
     }
+    if (data?.type === 'staff-home:bookings') {
+      bookings = data;
+      showBookings(book, ws, data);
+      workflow.setTeam(data.team);
+      if (!ws?.edition && document.activeElement !== input) syncSelection();
+      return;
+    }
     if (data?.type !== 'staff-home:focus') return;
     const day = DAYS.findIndex((d) => d.id === data.day);
     if (day < 0 || !/^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(data.week)) return;
@@ -2859,7 +2895,15 @@ if (staffHome && platform && !demo) {
     if (book.week !== data.week || book.index !== day) visitWeek(data.week, day);
     const col = ALL_ROOMS.indexOf(data.room) + 1;
     const row = Math.max(1, 1 + 2 * HOURS.indexOf(data.hour));
-    if (col && book.week === data.week) select([col, row, col, row], true);
+    if (col && book.week === data.week) {
+      select([col, row, col, row], true);
+      if (data.apply) workflow.comment();
+    }
   });
-  parent.postMessage({ type: 'staff-sheet:ready' }, location.origin);
+  parent.postMessage({ type: 'staff-sheet:ready', month: book.monthId, week: book.week }, location.origin);
+  if (book.week)
+    parent.postMessage(
+      { type: 'staff-sheet:date', week: book.week, day: DAYS[book.index].id },
+      location.origin,
+    );
 }

@@ -11,6 +11,7 @@ function rowToReservation(row) {
     const isWebmaker = row.user_id === 'webmaker_home' || String(row.updated_by || '').startsWith('webmaker:');
     const webmakerId = isWebmaker ? String(row.updated_by || '').replace(/^webmaker:/, '') : '';
     return {
+        id: row.id,
         teamId: row.team_id,
         teamName: row.team_name,
         teamKey: row.team_key || row.team_id || '',
@@ -159,7 +160,10 @@ function clearAllSubscriptions() {
     if (S.unsubRoomBlocks) { S.unsubRoomBlocks(); S.unsubRoomBlocks = null; }
     if (S.unsubWebmakerBlocks) { S.unsubWebmakerBlocks(); S.unsubWebmakerBlocks = null; }
     if (S.presenceInterval) { clearInterval(S.presenceInterval); S.presenceInterval = null; }
+    S.sheetTeamId = null;
+    S.reservationsLoaded = S.requestsLoaded = S.scheduleLoadError = null;
     S.rawReservations = {};
+    S.reservations = {};
     S.requests = {};
     S.fixedSchedules = [];
     S.activityLogs = [];
@@ -221,7 +225,7 @@ function updateMergedReservationsAndRender() {
     window.renderTable && window.renderTable();
     // 모바일 간편모드의 시간 목록도 같은 데이터를 쓰므로 함께 갱신(실시간 반영).
     window.renderSimpleStep3 && window.renderSimpleStep3();
-    if (S.selectedReservationContext && window.renderReservationDetails) window.renderReservationDetails();
+    if (S.selectedReservationContext) window.refreshDetailComments?.();
 }
 
 function subscribeToReservations() {
@@ -230,8 +234,21 @@ function subscribeToReservations() {
     let prevRaw = {};
 
     const { currentWeekId, activeDay, currentUser } = S;
-    const handleRows = (rows) => {
-        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser) return;
+    const date = getActiveDateISO();
+    if (S.reservationsLoaded !== date) {
+        S.reservationsLoaded = null;
+        S.rawReservations = {};
+    }
+    S.scheduleLoadError = null;
+    const handleRows = ({ data: rows, error }) => {
+        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser || S.unsubReservations !== unsubscribe) return;
+        if (error || !rows) {
+            S.reservationsLoaded = null;
+            S.scheduleLoadError = date;
+            window.dispatchEvent(new Event('schedule:rows'));
+            return;
+        }
+        S.reservationsLoaded = date;
         const newRaw = {};
         rows.forEach(row => { newRaw[row.key] = rowToReservation(row); });
 
@@ -258,18 +275,19 @@ function subscribeToReservations() {
             event: '*', schema: 'public', table: 'reservations',
             filter: `week_id=eq.${S.currentWeekId}`
         }, async () => {
-            const { data } = await supabase.from('reservations').select('*')
+            const result = await supabase.from('reservations').select('*')
                 .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay);
-            handleRows(data || []);
+            handleRows(result);
         })
         .subscribe();
 
     // 초기 로드
     supabase.from('reservations').select('*')
         .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay)
-        .then(({ data }) => handleRows(data || []));
+        .then(handleRows);
 
-    S.unsubReservations = () => supabase.removeChannel(channel);
+    const unsubscribe = () => supabase.removeChannel(channel);
+    S.unsubReservations = unsubscribe;
 }
 
 // 승인 대기 신청(reservation_requests) 구독. pending 만 S.requests[key] 배열로 병합한다.
@@ -277,8 +295,21 @@ function subscribeToRequests() {
     if (S.unsubRequests) { S.unsubRequests(); S.unsubRequests = null; }
 
     const { currentWeekId, activeDay, currentUser } = S;
-    const handleRows = (rows) => {
-        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser) return;
+    const date = getActiveDateISO();
+    if (S.requestsLoaded !== date) {
+        S.requestsLoaded = null;
+        S.requests = {};
+    }
+    S.scheduleLoadError = null;
+    const handleRows = ({ data: rows, error }) => {
+        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser || S.unsubRequests !== unsubscribe) return;
+        if (error || !rows) {
+            S.requestsLoaded = null;
+            S.scheduleLoadError = date;
+            window.dispatchEvent(new Event('schedule:rows'));
+            return;
+        }
+        S.requestsLoaded = date;
         const map = {};
         (rows || []).forEach(row => {
             const r = rowToRequest(row);
@@ -295,18 +326,19 @@ function subscribeToRequests() {
             event: '*', schema: 'public', table: 'reservation_requests',
             filter: `week_id=eq.${S.currentWeekId}`
         }, async () => {
-            const { data } = await supabase.from('reservation_requests').select('*')
+            const result = await supabase.from('reservation_requests').select('*')
                 .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay);
-            handleRows(data || []);
+            handleRows(result);
         })
         .subscribe();
 
     // 초기 로드
     supabase.from('reservation_requests').select('*')
         .eq('week_id', S.currentWeekId).eq('day_id', S.activeDay)
-        .then(({ data }) => handleRows(data || []));
+        .then(handleRows);
 
-    S.unsubRequests = () => supabase.removeChannel(channel);
+    const unsubscribe = () => supabase.removeChannel(channel);
+    S.unsubRequests = unsubscribe;
 }
 
 function subscribeToFixedSchedules() {

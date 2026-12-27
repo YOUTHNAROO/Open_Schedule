@@ -8,7 +8,7 @@ import { addActivityLog } from './logging.js';
 import { syncGoogleSheets, callGasApi } from './sheets.js';
 import { dispatchKioskWebhook } from './webhooks.js';
 import { sendMentionNotifications } from './notifications.js';
-import { updateMergedReservationsAndRender } from './data.js';
+import { updateMergedReservationsAndRender, rowToReservation } from './data.js';
 
 // ── helpers ──────────────────────────────────────────────────
 function resRowPayload(resData, weekId, dayId, key) {
@@ -615,14 +615,16 @@ async function cancelReservation(hour, room) {
 
 async function updateReservationDetails() {
     if (!S.selectedReservationContext || !S.currentUser) return;
-    const { hour, room, key } = S.selectedReservationContext;
+    const context = S.selectedReservationContext;
+    const { hour, room, key, week, day, booking } = context;
+    if (week !== S.currentWeekId || day !== S.activeDay) return;
     const existing = S.reservations[key];
     if (!existing) { window.closeReservationDetails && window.closeReservationDetails(); return; }
     if (existing.isFixed) { showToast('고정 일정은 관리자 고정 일정 메뉴에서 수정해 주세요.', 'error'); return; }
     if (existing.locked || (existing.source && existing.source !== 'internal')) {
         showToast('외부 예약 플랫폼의 예약은 이곳에서 수정할 수 없어요.', 'error'); return;
     }
-    const canEdit = isAdmin() || (S.currentUser.allowedTeams || []).includes(existing.teamId);
+    const canEdit = isAdmin() || (S.currentUser.userType === 'staff' && S.currentUser.id === existing.userId) || (S.currentUser.allowedTeams || []).includes(existing.teamId);
     if (!canEdit) { showToast('수정 권한이 없습니다.', 'error'); return; }
 
     const teamSelect = document.getElementById('detail-team');
@@ -630,7 +632,7 @@ async function updateReservationDetails() {
     const userName = document.getElementById('detail-user-name');
     const note = document.getElementById('detail-note');
     const memo = document.getElementById('detail-memo');
-    const adminMode = !!teamSelect;
+    const adminMode = isAdmin() && !!teamSelect;
     const selectedTeam = adminMode ? (teamSelect?.value || 'external') : (existing.teamId || 'external');
     const matchedTeam = selectedTeam === 'external' ? null : getTeam(selectedTeam);
     const nextTeamName = adminMode
@@ -651,15 +653,47 @@ async function updateReservationDetails() {
         updated_at: new Date().toISOString(),
     };
 
+    // Editing just a memo must keep the composite team/department name,
+    // long imported titles, original teacher and assigned colour intact.
+    const teamChanged = adminMode && (selectedTeam !== (getTeam(booking.teamId)?.id || 'external')
+        || (selectedTeam === 'external' && customTeam?.value !== booking.teamName));
+    if (!teamChanged) {
+        updates.team_id = existing.teamId;
+        updates.team_name = existing.teamName;
+    }
+    if (!adminMode || userName.value === booking.userName) updates.user_name = existing.userName;
+    if (updates.sheet_color === (existing.sheetColor || '').toLowerCase()) updates.sheet_owner = existing.sheetOwner;
+    const changes = {note:updates.note, memo:updates.memo, updated_by:updates.updated_by, updated_at:updates.updated_at};
+    if (teamChanged) {
+        Object.assign(changes, {team_id: updates.team_id, team_name: updates.team_name});
+        if (existing.lessonName === existing.teamName) changes.lesson_name = updates.team_name;
+    }
+    if (adminMode && updates.user_name !== existing.userName) Object.assign(changes,{user_name:updates.user_name, leader_name:updates.user_name});
+    if (adminMode && updates.sheet_color !== (existing.sheetColor || '').toLowerCase())
+        Object.assign(changes,{sheet_color:updates.sheet_color, sheet_owner:updates.sheet_owner});
+    const save = document.getElementById('reservation-detail-save');
+    save.disabled = true;
     try {
-        await dbUpdate('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay }, updates);
+        let query = supabase.from('reservations').update(changes).eq('week_id',week).eq('day_id',day).eq('key',key);
+        if (booking.id) query = query.eq('id',booking.id);
+        query = booking.updatedAt ? query.eq('updated_at',booking.updatedAt) : query.is('updated_at',null);
+        const {data:row,error} = await query.select('*').maybeSingle();
+        if (error) throw error;
+        if (!row) {showToast('다른 직원이 수정하거나 취소한 예약입니다. 상세를 다시 열어 주세요.', 'error');return;}
+        if (S.currentWeekId !== week || S.activeDay !== day) return;
+        S.rawReservations[key] = rowToReservation(row);
+        context.booking = { ...S.rawReservations[key] };
+        updateMergedReservationsAndRender();
         await addActivityLog('예약_수정', `${S.activeDay} ${hour} ${room}`, existing, updates);
         syncGoogleSheets('reserve', S.activeDay, hour, room, updates.team_name, updates.user_name, updates.note);
         dispatchKioskWebhook('reservation.updated', {
             room, startHour: hour, teamId: updates.team_id, teamName: updates.team_name,
             userName: updates.user_name, note: updates.note, memo: updates.memo,
         });
-        if (updates.note) await sendMentionNotifications(updates.note, { type: 'memo', key });
+        for (const field of ['note','memo']) {
+            if (updates[field] && existing[field] !== updates[field])
+                await sendMentionNotifications(updates[field], {type:'memo', key, weekId:week, dayId:day});
+        }
         notifyTeamLead(updates.team_id, '예약 수정', `${S.activeDay} ${hour} ${room}`);
         const logParts = [];
         if (existing.teamName !== updates.team_name) logParts.push(`활동단: ${existing.teamName} → ${updates.team_name}`);
@@ -669,16 +703,21 @@ async function updateReservationDetails() {
         if ((existing.sheetColor || '') !== (updates.sheet_color || '')) logParts.push(`시트색상: ${existing.sheetColor || '없음'} → ${updates.sheet_color || '없음'}`);
         if (logParts.length) await addComment(key, `[수정] ${logParts.join(' / ')}`, { isLog: true });
         showToast('세부 설정이 저장되었습니다.', 'success');
-        S.selectedReservationContext = { hour, room, key };
-        window.renderReservationDetails && window.renderReservationDetails();
+        if (S.selectedReservationContext === context) window.refreshDetailComments?.();
     } catch (e) { showToast('저장 실패: ' + koErr(e), 'error'); }
+    finally { save.disabled = false; }
 }
 
 async function addComment(key, text, { isLog = false } = {}) {
     if (!text.trim() || !S.currentUser) return;
     const trimmed = text.trim().slice(0, 300);
-    const row = await dbGet('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay });
-    const comments = row ? (row.comments || []) : [];
+    const match = { key, week_id: S.currentWeekId, day_id: S.activeDay };
+    const row = await dbGet('reservations', match);
+    if (!row || (!isLog && S.selectedReservationContext?.booking?.id && row.id !== S.selectedReservationContext.booking.id)) {
+        if (isLog) return;
+        throw Error('예약이 변경되었습니다. 상세를 다시 열어 주세요.');
+    }
+    const comments = [...(row.comments || [])];
     const comment = {
         text: trimmed,
         author: S.currentUser.displayName || S.currentUser.username,
@@ -687,7 +726,19 @@ async function addComment(key, text, { isLog = false } = {}) {
         ...(isLog ? { isLog: true } : {})
     };
     comments.push(comment);
-    if (row) await dbUpdate('reservations', { key, week_id: S.currentWeekId, day_id: S.activeDay }, { comments });
+    let append = supabase.from('reservations').update({comments}).eq('id',row.id);
+    append = row.comments == null ? append.is('comments',null) : append.eq('comments',JSON.stringify(row.comments));
+    const {data:written,error} = await append.select('id,updated_at').maybeSingle();
+    if (error) throw error;
+    if (!written) throw Error('다른 댓글이 추가되었습니다. 다시 시도해 주세요.');
+    if (S.currentWeekId===match.week_id && S.activeDay===match.day_id && S.rawReservations[key]?.id===row.id) {
+        S.rawReservations[key].comments = comments;
+        S.rawReservations[key].updatedAt = written.updated_at;
+        const context = S.selectedReservationContext;
+        if (context?.booking?.id === row.id && context.booking.updatedAt === row.updated_at)
+            context.booking.updatedAt = written.updated_at;
+        window.dispatchEvent(new Event('schedule:rows'));
+    }
     if (!isLog) await sendMentionNotifications(trimmed, { type: 'comment', key });
 }
 
@@ -850,9 +901,10 @@ async function approveRequest(requestId) {
         coTeamIds: req.co_team_ids || [], lessonName: req.lesson_name || '', note: req.note || '',
         memo: req.memo || '', department: req.department || '', status: 'approved', approvedBy: adminName,
     };
-    const existing = await dbGet('reservations', { key: req.key, week_id: req.week_id, day_id: req.day_id });
-    if (existing) await dbUpdate('reservations', { key: req.key, week_id: req.week_id, day_id: req.day_id }, resRowPayload(resData, req.week_id, req.day_id, req.key));
-    else await dbInsert('reservations', resRowPayload(resData, req.week_id, req.day_id, req.key));
+    if (!await claimSlot(resRowPayload(resData, req.week_id, req.day_id, req.key))) {
+        showToast('이미 확정된 예약이 있습니다. 대기 신청을 유지합니다.', 'error');
+        return;
+    }
 
     // 이 요청 → approved
     await dbUpdate('reservation_requests', { id: requestId }, { status: 'approved', decided_by: adminName, decided_at: new Date().toISOString() });

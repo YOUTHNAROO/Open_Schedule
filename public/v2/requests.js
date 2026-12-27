@@ -1,4 +1,4 @@
-import { ALL_ROOMS, DAYS, HOURS } from '../js/constants.js';
+import { ALL_ROOMS, DAYS, HOURS, DEFAULT_TEAMS } from '../js/constants.js';
 import {
   parseCellContentAdvanced,
   resolveDepartmentByColor,
@@ -102,6 +102,7 @@ export function practiceSession(storageKey) {
       actor,
       name: people[actor],
       people,
+      teams: DEFAULT_TEAMS.map(({ id, name }) => ({ id, name, allowed: true })),
       admin: actor === 'admin',
       staff: true,
       managers: records.managers,
@@ -151,6 +152,7 @@ export function practiceSession(storageKey) {
           if (!records.managers[item.room]?.length) throw Error('교실 담당자가 없습니다.');
           records.requests.unshift({
             ...item,
+            team_name: current.teams.find((t) => t.id === item.teamId)?.name,
             id: crypto.randomUUID(),
             on_date: item.date,
             status: 'pending',

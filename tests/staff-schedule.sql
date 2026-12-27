@@ -8,6 +8,10 @@ do $$ begin
   if not exists(select 1 from pg_roles where rolname='service_role') then create role service_role bypassrls; end if;
 end $$;
 create table public.app_users(id text primary key,username text,name text,display_name text,role text,is_active boolean,allowed_teams text[],data jsonb);
+create table public.teams(id text primary key,name text,dept_config jsonb);
+create table public.activity_logs(log_type text,user_id text,user_name text,week_id text,day text,action text,data jsonb);
+create table public.notifications(notif_type text,to_user_id text,from_user_id text,from_user_name text,message text,is_read boolean,data jsonb);
+insert into public.teams values('a','활동단','{"enabled":true,"list":["교육"]}'),('b','연합','{}');
 create table public.app_settings(key text,value jsonb);
 create table public.room_blocks(day text,room text,start_hour text,end_hour text,data jsonb);
 create table public.fixed_schedules(day text,room text,start_hour text,end_hour text,data jsonb);
@@ -25,6 +29,7 @@ insert into app_users(id,role,is_active,data) values
 ('C','user',true,'{"userType":"staff"}'),('inactive','user',false,'{"userType":"staff"}');
 insert into public.staff_schedule_access(user_id,staff,admin,updated_by)
   select id,coalesce(data->>'userType'='staff',false),role='admin','fixture' from public.app_users;
+update app_users set allowed_teams=array['a'] where id='A';
 set role service_role;
 do $$
 declare
@@ -45,7 +50,14 @@ begin
   assert (select not data?'staffLayout' from app_users where id='C');
   begin perform staff_schedule('A','layout','{"layout":"split"}'); raise exception 'unexpected layout'; exception when raise_exception then assert sqlerrm='invalid staff layout'; end;
   perform staff_schedule('admin','assign',assignment);
-  a:=staff_schedule('A','submit',batch)->'requests'->0;
+  begin
+    perform staff_schedule('C','submit',jsonb_set(batch,'{items,0,teamId}','"a"'));
+    raise exception 'unauthorized team';
+  exception when raise_exception then assert sqlerrm='unassigned team'; end;
+  a:=staff_schedule('A','submit',jsonb_set(batch,'{items,0}',batch#>'{items,0}' ||
+     '{"note":"행사 준비","memo":"첫 줄\n둘째 줄","teamId":"a","department":"교육","coTeamIds":["b"],"teacher":"담당"}'::jsonb))->'requests'->0;
+  assert a->>'note'='행사 준비' and a->>'memo'=E'첫 줄\n둘째 줄';
+  assert a->>'team_name'='활동단/교육 + 연합';
   b:=staff_schedule('C','submit',batch)->'requests'->0;
   assert a->>'id'<>b->>'id';
   assert jsonb_array_length(staff_schedule('B','state','{}')->'requests')=2;
@@ -53,6 +65,11 @@ begin
   begin perform staff_schedule('C','approve',a); raise exception 'manager'; exception when insufficient_privilege then null; end;
   perform staff_schedule('B','approve',a);
   assert (select count(*) from reservations where week_id='2026-W53' and day_id='fri' and user_id='A')=1;
+  assert exists(select 1 from reservations where team_id='a' and department='교육' and dept_mode='dept'
+    and co_team_ids='["b"]' and team_name='활동단/교육 + 연합' and note='행사 준비' and memo=E'첫 줄\n둘째 줄'
+    and leader_name='담당' and lesson_name='신청');
+  assert exists(select 1 from notifications where to_user_id='A' and data->>'weekId'='2026-W53');
+  assert exists(select 1 from activity_logs where log_type='예약_승인');
   result:=staff_schedule('B','approve',b);
   assert result ? 'error';
   assert (select count(*) from staff_room_requests where status='pending')=1;

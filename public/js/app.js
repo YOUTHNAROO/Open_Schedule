@@ -8,13 +8,14 @@ import { loginUser, doLogout, updateHeader, switchLoginTab, handleRegister, hand
 import { initData, clearAllSubscriptions } from './data.js';
 import { initOneSignal, logoutOneSignal } from './push.js';
 import { markAllNotifsRead, toggleNotifPanel } from './notifications.js';
-import { renderTable, renderDayTabs, renderTeamSelectors, renderAdminSection, renderSideLogs, setLogFilter, switchDay, closeReservationDetails } from './render.js';
+import { renderTable, renderDayTabs, renderTeamSelectors, renderAdminSection, renderSideLogs, setLogFilter, switchDay, closeReservationDetails, openReservationDetails, openRequestQueueDetails } from './render.js';
 import { setupLeftNav, setupSideTabs, setupFixedForm, renderLeftNav } from './sidebar.js';
 import { openMobileDrawer, closeMobileDrawer, switchMobileDrawerTab, renderMobileTeamSelectors, updateMobileBottomBar } from './mobile.js';
-import { loadFavorites } from './favorites.js';
+import { loadFavorites, toggleFavorite } from './favorites.js';
 import { setupSimpleMode, applySimpleModeUI, resetSimpleModeOnLogout } from './simple.js';
 import { openArchiveViewer, loadArchiveData, exportCurrentExcel } from './archive.js';
 import { weeklyReset } from './fixed.js';
+import { getRoomBlock, getWebmakerBlock, getActiveDateISO, subscribeToRequests, subscribeToReservations } from './data.js';
 import { mountStaffLayout, layoutFields } from './staff-layout.js';
 
 async function saveStaffLayout(id, layout) {
@@ -32,6 +33,11 @@ async function saveStaffLayout(id, layout) {
 function setStaffWorkspace(user) {
     mountStaffLayout({
         user, state: S, save: saveStaffLayout, notify: showToast,
+        bookings: {
+            details: openReservationDetails, queue: openRequestQueueDetails, favorite: toggleFavorite,
+            date: getActiveDateISO, block: getRoomBlock, holiday: getWebmakerBlock,
+            reload() { subscribeToReservations(); subscribeToRequests(); },
+        },
         selectDate({week, day}) {
             if (S.currentWeekId !== week) {
                 S.activeDay = day;

@@ -55,6 +55,7 @@ function setupTagInput(el) {
     if (!el || el._tagSetup) return;
     el._tagSetup = true;
     const dd = _makeFloatingDropdown();
+    el._dropdown = dd;
 
     const refresh = () => {
         const val = el.value;
@@ -65,7 +66,7 @@ function setupTagInput(el) {
             if (/[\s\n]/.test(val[i])) break;
         }
         if (at < 0) { dd.classList.add('hidden'); return; }
-        if (!S.USERS_CACHE || !S.USERS_CACHE.length) { ensureUsersCache().then(refresh); return; }
+        if (!S.USERS_CACHE || !S.USERS_CACHE.length) { ensureUsersCache().then(() => { if (el.isConnected && S.USERS_CACHE.length) refresh(); }); return; }
         const q = val.slice(at + 1, pos).toLowerCase();
         const hits = S.USERS_CACHE.filter(u =>
             (u.username || '').toLowerCase().includes(q) ||
@@ -105,12 +106,13 @@ function setupPersonTagInput(el) {
     if (!el || el._personTagSetup) return;
     el._personTagSetup = true;
     const dd = _makeFloatingDropdown();
+    el._dropdown = dd;
     let _selecting = false;
     const refresh = () => {
         if (_selecting) return;
         const q = (el.value || '').replace(/^@/, '').toLowerCase().trim();
         if (!q) { dd.classList.add('hidden'); return; }
-        if (!S.USERS_CACHE || !S.USERS_CACHE.length) { ensureUsersCache().then(refresh); return; }
+        if (!S.USERS_CACHE || !S.USERS_CACHE.length) { ensureUsersCache().then(() => { if (el.isConnected && S.USERS_CACHE.length) refresh(); }); return; }
         const hits = S.USERS_CACHE.filter(u =>
             (u.username || '').toLowerCase().includes(q) ||
             (u.displayName || '').toLowerCase().includes(q)

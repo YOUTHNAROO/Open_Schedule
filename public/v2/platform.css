@@ -1268,7 +1268,8 @@ body.platform {
   font-size: 13px;
   color: #52647a;
 }
-.cell-origins p, .cell-origins small {
+.cell-origins p,
+.cell-origins small {
   display: block;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1278,4 +1279,104 @@ body.platform {
   padding: 8px 12px;
   background: #fff8e2;
   border-radius: 5px;
+}
+
+#formula #booking-details {
+  flex: none;
+  margin: 0 5px 0 0;
+  padding: 4px 8px;
+  border-radius: 5px;
+  color: #17548b;
+  background: #e9f5ff;
+  font-size: 12px;
+  white-space: nowrap;
+}
+#formula #booking-details:hover {
+  background: #d4eaff;
+}
+#formula #booking-details[hidden] {
+  display: none;
+}
+#formula:has(#booking-details) #input {
+  min-width: 30px;
+}
+@media screen {
+  .platform .weekly td[data-booking]:not(.editor) {
+    background-image: linear-gradient(var(--booking-color, #0f9488), var(--booking-color, #0f9488));
+    background-size: 4px 100%;
+    background-repeat: no-repeat;
+  }
+  .platform .weekly td[data-booking]:empty:not(.editor):not([data-request-count])::before {
+    content: attr(data-booking-label);
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    color: #155e59;
+    font: 500 12px var(--font);
+    padding-left: 5px;
+  }
+}
+@media (max-width: 540px) {
+  #formula:has(#booking-details) .fx {
+    display: none;
+  }
+  #formula #booking-details,
+  #formula #cell-contents {
+    font-size: 11px;
+    padding: 4px 5px;
+  }
+}
+.staff-field {
+  display: block;
+  font-size: 12px;
+  font-weight: 600;
+  color: #475569;
+  margin: 8px 0;
+}
+.staff-field[hidden] {
+  display: none;
+}
+.staff-dialog .staff-field :is(textarea, input, select) {
+  display: block;
+  width: 100%;
+  min-width: 0;
+  margin-top: 4px;
+  padding: 7px 10px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  font: 400 13px/1.5 var(--font);
+  color: #1e293b;
+}
+.staff-dialog .staff-field textarea {
+  resize: vertical;
+}
+.staff-options {
+  margin: 10px 0;
+  padding: 9px 12px;
+  background: #f5f8fb;
+  border-radius: 9px;
+}
+.staff-options summary {
+  color: #17548b;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.staff-times,
+.staff-teams {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+.staff-teams small {
+  grid-column: 1/-1;
+}
+.staff-dialog article .staff-copy {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: #364863;
+}
+.staff-dialog .staff-list {
+  max-height: min(240px, 32vh);
 }

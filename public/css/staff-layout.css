@@ -227,3 +227,127 @@ body[data-staff-view='sheet'] #staff-sheet-pane {
 #reg-staff-entry input {
   accent-color: #0d9488;
 }
+
+#staff-layout .sheet-manage {
+  margin-left: auto;
+  background: #e9f5ff;
+  color: #17548b;
+}
+#staff-layout .sheet-manage[hidden],
+body:not([data-staff-view='sheet']) #staff-layout .sheet-manage,
+#sheet-bookings [hidden],
+#sheet-bookings #panel-teams > p {
+  display: none !important;
+}
+#sheet-bookings {
+  width: min(450px, 100vw);
+  height: 100dvh;
+  max-height: 100dvh;
+  max-width: 100vw;
+  border: 0;
+  background: #fff;
+  color: #24364c;
+  padding: 0;
+  margin: 0 0 0 auto;
+  box-shadow: 0 12px 48px #0f172a26;
+  font-size: 13px;
+}
+#sheet-bookings::backdrop {
+  background: #0f172a40;
+}
+#sheet-bookings[open] {
+  display: flex;
+  flex-direction: column;
+}
+#sheet-bookings :is(header, nav, .booking-controls, .booking-actions, article) {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+#sheet-bookings header {
+  justify-content: space-between;
+  padding: 16px;
+  font-size: 17px;
+}
+#sheet-bookings :is(.booking-controls, nav) {
+  padding: 0 16px 12px;
+}
+#sheet-bookings nav {
+  border-bottom: 1px solid #dee6ef;
+}
+#sheet-bookings nav button {
+  flex: auto;
+}
+#sheet-bookings :is(header, .booking-controls, nav, .booking-actions, [data-rows]) button,
+#sheet-bookings :is(select, input) {
+  border: 1px solid #d9e3ed;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  background: white;
+  color: #40546c;
+}
+#sheet-bookings [data-rows] button,
+#sheet-bookings header button {
+  font-size: 12px;
+}
+#sheet-bookings :is(select, input) {
+  min-width: 0;
+  flex: 1;
+}
+#sheet-bookings button[aria-pressed='true'],
+#sheet-bookings button:hover:enabled {
+  color: #0f766e;
+  background: #effcf9;
+  border-color: #99d9d0;
+}
+#sheet-bookings button:disabled {
+  opacity: 0.45;
+}
+#sheet-bookings > section {
+  overflow: auto;
+  padding: 16px;
+  min-height: 0;
+  overscroll-behavior: contain;
+}
+#sheet-bookings .booking-actions {
+  flex-wrap: wrap;
+  margin-bottom: 10px;
+}
+#sheet-bookings #right-side-panel {
+  display: flex !important;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+#sheet-bookings article {
+  padding: 13px 0;
+  border-bottom: 1px solid #e5ebf2;
+  overflow-wrap: anywhere;
+}
+#sheet-bookings article div {
+  flex: 1;
+  min-width: 0;
+}
+#sheet-bookings article small {
+  color: #0f766e;
+  display: block;
+  font-size: 12px;
+}
+#sheet-bookings article p {
+  color: #53657c;
+  font-size: 12px;
+  white-space: pre-wrap;
+}
+@media (max-width: 380px) {
+  #staff-layout button {
+    padding-inline: 5px;
+  }
+  #sheet-bookings :is(select, input) {
+    font-size: 12px;
+    padding-inline: 3px;
+  }
+}

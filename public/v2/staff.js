@@ -1,4 +1,4 @@
-import { ALL_ROOMS } from './schedule.js';
+import { ALL_ROOMS, HOURS } from '../js/constants.js';
 import { managersFor, canReview, expandBookings } from './requests.js';
 const make = (tag, label, cls) => {
   const node = document.createElement(tag);
@@ -23,7 +23,8 @@ const field = (title, checked) => {
 const status = { pending: '승인 대기', approved: '승인', cancelled: '취소', rejected: '반려' };
 
 export function setupStaff(session, getBlock, updateMarkers) {
-  let state = session.initial,
+  let preferredTeam,
+    state = session.initial,
     busy = false;
   const panel = make('dialog', null, 'staff-dialog');
   panel.id = 'staffDialog';
@@ -51,6 +52,8 @@ export function setupStaff(session, getBlock, updateMarkers) {
     panel.setAttribute('aria-busy', 'true');
     try {
       state = await session.call(action, payload);
+      if (action === 'approve' && window.parent !== window && !session.offline)
+        parent.postMessage({ type: 'staff-sheet:changed' }, location.origin);
       refresh();
       if (panel.open) done?.();
     } catch (e) {
@@ -146,6 +149,9 @@ export function setupStaff(session, getBlock, updateMarkers) {
           make('b', r.title),
           make('span', r.applicant + (r.teacher ? '  ·  ' + r.teacher : '') + '  ·  ' + status[r.status]),
         );
+        if (r.team_name) main.append(make('span', r.team_name));
+        if (r.note) main.append(make('span', '예약 사유 · ' + r.note, 'staff-copy'));
+        if (r.memo) main.append(make('span', '메모 · ' + r.memo, 'staff-copy'));
         row.append(main);
         const decide = (action, label, cls) =>
           control(
@@ -212,13 +218,87 @@ export function setupStaff(session, getBlock, updateMarkers) {
         (block.interval || block.fallbackHours.join(', ')) +
         ' 선택 · 포함된 시간은 1시간 단위로 신청합니다.',
     );
+    const label = (name, input) => {
+      const wrap = make('label', name, 'staff-field');
+      input.ariaLabel = name;
+      wrap.append(input);
+      return wrap;
+    };
+    const note = make('textarea'),
+      memo = make('textarea'),
+      teacher = make('input');
+    teacher.placeholder = '비워 두면 일정에 적힌 담당자 또는 신청자';
+    teacher.maxLength = 80;
+    note.maxLength = 120;
+    memo.maxLength = 200;
+    note.rows = 1;
+    memo.rows = 2;
+    note.placeholder = '활동 목적';
+    memo.placeholder = '준비물이나 전달 사항';
+    const more = make('details', null, 'staff-options');
+    more.append(make('summary', '담당자 · 시간 · 활동단 · 연합활동'));
+    const times = make('div', null, 'staff-times');
+    const start = make('select'),
+      end = make('select');
+    start.append(new Option('자동', ''));
+    end.append(new Option('자동', ''));
+    for (const time of HOURS) {
+      start.append(new Option(time, time));
+      const until = String(Number(time.slice(0, 2)) + 1).padStart(2, '0') + ':00';
+      end.append(new Option(until, until));
+    }
+    times.append(label('시작 시간', start), label('종료 시간', end));
+    const host = make('select'),
+      dept = make('select'),
+      co = make('div', null, 'staff-teams');
+    const teams = state.teams || [];
+    host.append(new Option('일정 이름으로 신청', ''));
+    for (const team of teams.filter((t) => t.allowed)) host.append(new Option(team.name, team.id));
+    if (teams.some((t) => t.allowed && t.id === preferredTeam)) host.value = preferredTeam;
+    const deptField = label('하위부서', dept);
+    host.onchange = () => {
+      const team = teams.find((t) => t.id === host.value);
+      dept.replaceChildren(new Option('지정 안 함', ''));
+      for (const name of team?.departments || []) dept.append(new Option(name, name));
+      deptField.hidden = dept.options.length === 1;
+      co.replaceChildren();
+      if (!team) return;
+      co.append(make('small', '연합활동에 참여할 동아리'));
+      for (const other of teams)
+        if (other !== team) {
+          const choice = field(other.name, false);
+          choice.firstChild.value = other.id;
+          co.append(choice);
+        }
+    };
+    host.onchange();
+    more.open = !!host.value;
+    more.append(label('담당자', teacher), times, label('주최 활동단', host), deptField, co);
     const group = make('div', null, 'staff-list');
     const submit = control(
       '신청하기',
       () => {
         const items = entries.filter((_, i) => group.children[i].firstChild.checked);
         if (!items.length) return;
-        execute('submit', { items }, () => inbox(items.length + '건을 담당 직원에게 신청했습니다.'));
+        const coTeamIds = [...co.querySelectorAll('input:checked')].map((c) => c.value);
+        const fields = {
+          note: note.value.trim(),
+          memo: memo.value.trim(),
+          teamId: host.value,
+          department: dept.value,
+          coTeamIds,
+        };
+        execute(
+          'submit',
+          {
+            items: items.map((item) => ({
+              ...item,
+              ...fields,
+              teacher: teacher.value.trim() || item.teacher,
+            })),
+          },
+          () => inbox(items.length + '건을 담당 직원에게 신청했습니다.'),
+        );
       },
       'primary',
     );
@@ -234,6 +314,16 @@ export function setupStaff(session, getBlock, updateMarkers) {
       entries = [];
       try {
         entries = expandBookings(block, text.value);
+        if (start.value || end.value) {
+          if (!start.value || !end.value || start.value >= end.value)
+            throw Error('시작과 종료 시간을 확인하세요.');
+          const unique = new Map(
+            entries.map((e) => [JSON.stringify([e.date, e.room, e.title, e.teacher]), e]),
+          );
+          entries = [...unique.values()].flatMap((e) =>
+            HOURS.filter((h) => h >= start.value && h < end.value).map((hour) => ({ ...e, hour })),
+          );
+        }
         for (const r of entries)
           group.append(
             field(
@@ -248,7 +338,8 @@ export function setupStaff(session, getBlock, updateMarkers) {
       count();
     };
     group.onchange = count;
-    content.append(text, desc, group, submit);
+    start.onchange = end.onchange = text.oninput;
+    content.append(text, desc, label('예약 사유', note), label('메모', memo), more, group, submit);
     text.oninput();
     if (!text.value) text.focus();
   }
@@ -291,8 +382,19 @@ export function setupStaff(session, getBlock, updateMarkers) {
     const submit = control('예약 신청', () => open(apply), 'staff-apply');
     document.getElementById('platform-title').append(submit);
     if (!session.offline) {
-      const update = () => {
-        if (!panel.open && !document.hidden && !busy) execute('state', {});
+      // Focusing a slot from the home drawer fires "focus" immediately.
+      // A background poll must never swallow that click or overwrite a newer action.
+      const update = async () => {
+        if (panel.open || document.hidden || busy) return;
+        const previous = state;
+        try {
+          const next = await session.call('state', {});
+          if (state !== previous || panel.open || busy) return;
+          state = next;
+          refresh();
+        } catch {
+          // A user-initiated open always refreshes and displays any error.
+        }
       };
       window.addEventListener('focus', update);
       setInterval(update, 60000);
@@ -303,6 +405,9 @@ export function setupStaff(session, getBlock, updateMarkers) {
   }
   refresh();
   return {
+    setTeam: (id) => {
+      preferredTeam = id;
+    },
     identity: () => ({ uid: state.actor, name: state.name || state.people?.[state.actor] || '직원' }),
     review: () => open(apply),
     comment: () => open(() => apply(true)),

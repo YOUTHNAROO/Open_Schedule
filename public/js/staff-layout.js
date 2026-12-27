@@ -1,3 +1,4 @@
+import { mountBookingTools } from './sheet-reservations.js';
 // Account preference and temporary view are deliberately independent.
 // Both staff views use one signed-in session, with one editor per account.
 export const layouts = [
@@ -50,7 +51,7 @@ export function openStaffSlot(slot) {
   return true;
 }
 
-export function mountStaffLayout({ user, state, save, selectDate, notify }) {
+export function mountStaffLayout({ user, state, save, selectDate, notify, bookings }) {
   workspace?.dispose();
   workspace = null;
   if (user?.userType !== 'staff') return;
@@ -93,6 +94,19 @@ export function mountStaffLayout({ user, state, save, selectDate, notify }) {
   function send(data) {
     if (ready) frame.contentWindow.postMessage(data, location.origin);
   }
+  function openDate({ week, day }) {
+    last = { week, day };
+    selectDate(last);
+  }
+  const tools = mountBookingTools({
+    state,
+    bar,
+    openDate,
+    focus,
+    send,
+    signal: events.signal,
+    api: bookings,
+  });
   function focus(slot) {
     queued = slot;
     if (mode === 'classic') return choose('sheet');
@@ -125,7 +139,10 @@ export function mountStaffLayout({ user, state, save, selectDate, notify }) {
       pane.append(frame);
     }
     send({ type: 'staff-home:visibility', visible: mode === 'sheet' });
-    if (mode === 'sheet' && ready && queued) focus(queued);
+    if (mode === 'sheet' && ready) {
+      tools.refresh();
+      if (queued) focus(queued);
+    } else if (mode === 'classic') tools.close();
   }
   bar
     .querySelectorAll('[data-layout]')
@@ -160,17 +177,26 @@ export function mountStaffLayout({ user, state, save, selectDate, notify }) {
       const msg = e.data;
       if (msg?.type === 'staff-sheet:ready') {
         ready = true;
+        tools.enable();
+        tools.page(msg);
         send({ type: 'staff-home:visibility', visible: mode !== 'classic' });
+        tools.refresh();
         if (queued && mode !== 'classic') focus(queued);
+      } else if (msg?.type === 'staff-sheet:month' && ready && mode === 'sheet') {
+        tools.page(msg);
+      } else if (msg?.type === 'staff-sheet:details' && ready && mode === 'sheet') {
+        tools.open(msg);
+      } else if (msg?.type === 'staff-sheet:changed' && ready && mode === 'sheet') {
+        bookings.reload();
       } else if (msg?.type === 'staff-sheet:date' && ready && mode !== 'classic' && !queued) {
         if (
           !/^20\d\d-W(0[1-9]|[1-4]\d|5[0-3])$/.test(msg.week) ||
           !['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'].includes(msg.day)
         )
           return;
-        if (last.week === msg.week && last.day === msg.day) return;
-        last = { week: msg.week, day: msg.day };
-        selectDate(last);
+        tools.page(msg);
+        if (last.week !== msg.week || last.day !== msg.day) openDate(msg);
+        tools.refresh();
       }
     },
     opts,

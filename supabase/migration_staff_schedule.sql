@@ -34,6 +34,15 @@ create table if not exists public.staff_room_requests (
   status text not null default 'pending' check(status in ('pending','approved','rejected','cancelled')),
   created_at timestamptz not null default now(), decided_at timestamptz, decided_by text
 );
+-- Idempotent upgrade for already published workbooks and pending requests.
+alter table public.staff_room_requests
+  add column if not exists note text not null default '' check(length(note)<=120),
+  add column if not exists memo text not null default '' check(length(memo)<=200),
+  add column if not exists team_id text not null default 'external',
+  add column if not exists team_name text not null default '',
+  add column if not exists team_key text not null default '',
+  add column if not exists co_team_ids jsonb not null default '[]',
+  add column if not exists dept_mode text not null default 'team';
 create index if not exists staff_room_request_slot on public.staff_room_requests(room,on_date,hour,status);
 create index if not exists staff_room_request_applicant on public.staff_room_requests(applicant_id,created_at);
 alter table public.staff_room_managers enable row level security;
@@ -75,6 +84,8 @@ declare
   item jsonb; req public.staff_room_requests%rowtype; manager text; target text;
   wk text; dy text; slot_key text; reservation jsonb; outcome jsonb; monthly jsonb;
   blocks jsonb;
+  host text; host_name text; host_key text; co_ids jsonb; co_names text; dept text;
+  dept_options jsonb; event_label text; team_list jsonb;
   doc_key text; cell_key text; message text;
   staff_names jsonb; managers jsonb; inbox jsonb; actor_name text; access_list jsonb;
 begin
@@ -190,9 +201,42 @@ begin
         where m.room=target and public.staff_schedule_enabled(m.staff_id)) then
         raise exception 'no manager';
       end if;
-      insert into public.staff_room_requests(room,on_date,hour,title,teacher,applicant_id,applicant,department)
+      host:=coalesce(nullif(item->>'teamId',''),'external');
+      co_ids:=coalesce(item->'coTeamIds','[]'::jsonb);
+      dept:=coalesce(item->>'department','');
+      if jsonb_typeof(co_ids)<>'array' or co_ids ? host then raise exception 'invalid co-teams'; end if;
+      if host='external' then
+        if co_ids<>'[]'::jsonb or dept<>'' then raise exception 'host required'; end if;
+        host_name:='';
+        host_key:='staff:'||p_uid;
+      else
+        if not (coalesce(actor.role,'user') in ('admin','superadmin')
+              or coalesce(to_jsonb(actor.allowed_teams) ? host,false)) then
+          raise exception 'unassigned team';
+        end if;
+        select t.name,t.dept_config into host_name,dept_options from public.teams t where t.id=host;
+        if not found or (dept<>'' and not coalesce(dept_options->>'enabled'='true'
+            and (dept_options->'list') ? dept,false)) then raise exception 'invalid team or department'; end if;
+        if (select count(*) from public.teams t where co_ids ? t.id) <> jsonb_array_length(co_ids) then
+          raise exception 'invalid co-teams';
+        end if;
+        select string_agg(t.name,' + ' order by c.pos) into co_names
+          from jsonb_array_elements_text(co_ids) with ordinality c(id,pos) join public.teams t on t.id=c.id;
+        host_name:=host_name||case when dept='' then '' else '/'||dept end||coalesce(' + '||co_names,'');
+        host_key:=host||case when dept='' then '' else '__'||dept end||
+          coalesce((select '+'||string_agg(value,'+') from jsonb_array_elements_text(co_ids)),'');
+      end if;
+      insert into public.staff_room_requests(room,on_date,hour,title,teacher,applicant_id,applicant,department,
+        note,memo,team_id,team_name,team_key,co_team_ids,dept_mode)
       values(target,(item->>'date')::date,item->>'hour',btrim(item->>'title'),left(coalesce(item->>'teacher',''),80),
-        p_uid,actor_name,coalesce(actor.data->>'department',''));
+        p_uid,actor_name,case when host='external' then coalesce(actor.data->>'department','') else dept end,
+        coalesce(item->>'note',''),coalesce(item->>'memo',''),host,host_name,host_key,co_ids,
+        case when dept='' then 'team' else 'dept' end) returning * into req;
+      insert into public.activity_logs(log_type,user_id,user_name,week_id,day,action,data)
+      values('예약_신청',p_uid,actor_name,to_char(req.on_date,'IYYY-"W"IW'),
+        (array['mon','tue','wed','thu','fri','sat','sun'])[extract(isodow from req.on_date)::integer],
+        req.on_date||' '||req.hour||' '||target,jsonb_build_object('requestId',req.id));
+
     end loop;
   elsif p_action in ('approve','reject','cancel') then
     select * into req from public.staff_room_requests where id=(p_payload->>'id')::uuid for update;
@@ -239,15 +283,32 @@ begin
       if not public.staff_schedule_enabled(req.applicant_id) then
         return jsonb_build_object('error','신청 직원 계정이 비활성 상태입니다.');
       end if;
+      if req.team_id<>'external' and not exists(select 1 from public.app_users u join public.teams t on t.id=req.team_id
+          where u.id=req.applicant_id and (u.role in ('admin','superadmin') or to_jsonb(u.allowed_teams) ? t.id)
+            and (req.dept_mode<>'dept' or (t.dept_config->>'enabled'='true' and (t.dept_config->'list') ? req.department)))
+        then return jsonb_build_object('error','신청자의 활동단 또는 하위부서 권한이 변경되었습니다.'); end if;
       reservation:=jsonb_build_object('week_id',wk,'day_id',dy,'key',slot_key,'room',req.room,'hour',req.hour,
-        'team_id','external','team_key','staff:'||req.applicant_id,'team_name',req.title,'lesson_name',req.title,
+        'team_id',req.team_id,'team_key',coalesce(nullif(req.team_key,''),'staff:'||req.applicant_id),
+        'team_name',coalesce(nullif(req.team_name,''),req.title),'lesson_name',req.title,
         'user_id',req.applicant_id,'user_name',req.applicant,'applicant_name',req.applicant,'leader_name',coalesce(nullif(req.teacher,''),req.applicant),
-        'status','approved','is_fixed',false,'co_team_ids','[]'::jsonb,'comments','[]'::jsonb,'approved_by',actor_name,
-        'department',req.department,'dept_mode','team','updated_by',p_uid,'note','','sheet_color','','sheet_owner','','memo','');
+        'status','approved','is_fixed',false,'co_team_ids',req.co_team_ids,'comments','[]'::jsonb,'approved_by',actor_name,
+        'department',req.department,'dept_mode',req.dept_mode,'updated_by',p_uid,'note',req.note,'sheet_color','','sheet_owner','','memo',req.memo);
       outcome:=public.reserve_slot(reservation);
       if (outcome->>'ok')::boolean is not true then
         return jsonb_build_object('error','이미 확정된 예약이 있습니다. 기존 예약과 대기 신청을 유지했습니다.');
       end if;
+    end if;
+    event_label:=case p_action when 'approve' then '승인' when 'reject' then '반려' else '신청취소' end;
+    wk:=to_char(req.on_date,'IYYY-"W"IW');
+    dy:=(array['mon','tue','wed','thu','fri','sat','sun'])[extract(isodow from req.on_date)::integer];
+    insert into public.activity_logs(log_type,user_id,user_name,week_id,day,action,data)
+      values('예약_'||event_label,p_uid,actor_name,wk,dy,req.on_date||' '||req.hour||' '||req.room,
+        jsonb_build_object('requestId',req.id));
+    if p_action<>'cancel' and req.applicant_id<>p_uid then
+      insert into public.notifications(notif_type,to_user_id,from_user_id,from_user_name,message,is_read,data)
+        values('reservation',req.applicant_id,p_uid,actor_name,
+          req.on_date||' '||req.hour||' '||req.room||' 예약 신청이 '||event_label||'되었습니다.',false,
+          jsonb_build_object('weekId',wk,'dayId',dy,'key',req.hour||'-'||req.room,'type','approval_decision'));
     end if;
     update public.staff_room_requests set status=case p_action when 'approve' then 'approved' when 'cancel' then 'cancelled' else 'rejected' end,
       decided_at=now(),decided_by=p_uid where id=req.id;
@@ -264,7 +325,13 @@ begin
       (applicant_id=p_uid or exists(select 1 from public.staff_room_managers m where m.staff_id=p_uid and m.room=q.room))
       and (status='pending' or decided_at>now()-interval '30 days')
   ) r;
-  if staff then select version into source_version from public.staff_workbooks where active; end if;
+  if staff then
+    select version into source_version from public.staff_workbooks where active;
+    select coalesce(jsonb_agg(jsonb_build_object('id',t.id,'name',t.name,
+      'allowed',coalesce(actor.role in ('admin','superadmin') or to_jsonb(actor.allowed_teams) ? t.id,false),
+      'departments',case when t.dept_config->>'enabled'='true' then t.dept_config->'list' else '[]'::jsonb end)
+      order by t.name),'[]') into team_list from public.teams t;
+  end if;
   if admin and staff then
     select coalesce(jsonb_agg(jsonb_build_object('id',u.id,'name',coalesce(u.display_name,u.name,u.username,u.id),
         'username',u.username,'enabled',coalesce(a.staff,false)) order by u.display_name,u.id),'[]') into access_list
@@ -272,7 +339,7 @@ begin
       where u.id<>p_uid and u.is_active and u.data->>'userType'='staff' and not coalesce(a.admin,false);
   end if;
   return jsonb_build_object('actor',p_uid,'name',actor_name,'admin',admin,'staff',staff,'people',staff_names,'staffAccess',access_list,
-    'managers',managers,'requests',inbox,'workbookId',source_version);
+    'teams',team_list,'managers',managers,'requests',inbox,'workbookId',source_version);
 end;
 $$;
 revoke all on function public.staff_schedule(text,text,jsonb) from public,anon,authenticated;
