@@ -279,5 +279,8 @@ export function setupStaff(session, getBlock, updateMarkers) {
     assignments();
   }
   refresh();
-  return { comment: () => open(() => apply(true)) };
+  return {
+    identity: () => ({ uid: state.actor, name: state.name || state.people?.[state.actor] || '직원' }),
+    comment: () => open(() => apply(true)),
+  };
 }

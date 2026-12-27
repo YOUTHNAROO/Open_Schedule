@@ -1035,3 +1035,172 @@ body.platform {
   background-position: top right !important;
   background-repeat: no-repeat !important;
 }
+
+/* Staff collaboration. Keep peer outlines independent of cell styles, merged
+   spans, and the grid's own selection handle. */
+#platform-title #live-toggle {
+  flex: none;
+  background: #eef4ff;
+  border-color: #d7e5ff;
+  color: #24569b;
+  font-weight: 600;
+  white-space: nowrap;
+}
+#platform-title #live-toggle:hover {
+  background: #e2edff;
+}
+#platform-title #live-toggle.sharing {
+  background: #e0f5ef;
+  border-color: #c2e7db;
+  color: #0b695e;
+}
+#platform-title #live-toggle.warning {
+  color: #983b0d;
+  background: #fff1d5;
+  border-color: #f6d89e;
+}
+.peer-stack {
+  display: inline-flex;
+  margin-left: 4px;
+}
+.peer-stack:empty {
+  display: none;
+}
+.peer-badge {
+  background: var(--peer);
+  color: white;
+  border-radius: 50%;
+  display: inline-grid;
+  place-items: center;
+  width: 29px;
+  height: 29px;
+  font: 600 13px var(--font);
+  flex: none;
+}
+.peer-stack .peer-badge {
+  margin-left: -6px;
+  border: 2px solid white;
+  font-size: 11px;
+  width: 25px;
+  height: 25px;
+}
+.peer-layer {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 32;
+  overflow: hidden;
+}
+.peer-outline {
+  position: absolute;
+  box-sizing: border-box;
+  border: 2px solid var(--peer);
+  background: color-mix(in srgb, var(--peer) 6%, transparent);
+}
+.peer-outline.editing {
+  border-width: 3px;
+  background: color-mix(in srgb, var(--peer) 10%, transparent);
+}
+.peer-label {
+  position: absolute;
+  background: var(--peer);
+  color: white;
+  font: 500 11px/20px var(--font);
+  white-space: nowrap;
+  max-width: 152px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  border-radius: 4px 4px 0 0;
+  padding: 0 7px;
+}
+#dialog-body .peer-jump {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: auto;
+  gap: 10px;
+  border-radius: 7px;
+  text-align: left;
+  color: #1e293b;
+  padding: 10px;
+}
+#dialog-body .peer-jump > span:nth-child(2) {
+  display: grid;
+  gap: 3px;
+  flex: 1;
+}
+#dialog-body .peer-jump small,
+.live-info {
+  color: #586b81;
+  font-size: 13px;
+}
+#dialog-body .peer-jump:enabled:hover {
+  background: #f0f6fc;
+}
+#dialog-body .peer-jump:disabled {
+  opacity: 1;
+}
+.peer-roster,
+.live-conflicts {
+  max-height: 37vh;
+  overflow: auto;
+}
+.live-conflicts article {
+  padding: 10px;
+  background: #f4f6f9;
+  border-radius: 8px;
+  margin: 6px 0;
+}
+.live-conflicts p {
+  margin: 4px 0;
+  white-space: pre-wrap;
+}
+@media (max-width: 1130px) {
+  #heading {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+    overflow: hidden;
+  }
+  #heading strong {
+    max-width: 100%;
+  }
+}
+@media (max-width: 790px) {
+  #platform-title #live-toggle .peer-stack {
+    display: none;
+  }
+  #platform-title button {
+    padding: 0 8px;
+  }
+}
+@media (max-width: 540px) {
+  #platform-title [data-do='preview'] {
+    font-size: 0;
+    gap: 0;
+  }
+  #platform-title [data-do='preview'] svg {
+    display: block;
+  }
+  #platform-title #live-toggle {
+    font-size: 11px;
+    padding: 0 6px;
+  }
+  #platform-title .staff-apply {
+    white-space: nowrap;
+  }
+  #platform-title #heading strong {
+    font-size: 13px;
+  }
+  #save-status {
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+}
+@media print {
+  .peer-layer,
+  #live-toggle {
+    display: none !important;
+  }
+}

@@ -9,7 +9,7 @@ import { addr, bounds, each } from './model.js';
 import { weekDays } from './schedule.js';
 
 // A selection identifies a single booking block, not an entire imported
-// workbook. Only the selected, reviewed fields leave the browser on submit.
+// workbook. Only the selected, reviewed fields enter the booking queue.
 export function bookingBlock(book, selection, locations, read, comment = false) {
   const s = book.sheets[book.index],
     [x, y] = selection,

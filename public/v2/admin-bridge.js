@@ -1,4 +1,4 @@
-// The editor is a local draft. The parent never hands over auth tokens, and
+// The editor manages private and shared drafts. The parent never hands over auth tokens and
 // only loads the requested week's display fields after an administrator asks.
 export function createEditorPanel(getAdmin, supabase, exit) {
   let frame = null;

@@ -1,3 +1,5 @@
+import { collaboration } from './live.js';
+import { pageId, same, rebasePage } from './live-model.js';
 import { saveArchive } from './save-archive.js';
 import { editingMenu, shortcutFor, stamp } from './sheet-commands.js';
 import { extendRange, fillEdge, fillInput, rangeStats, visibleAnchors } from './ranges.js';
@@ -82,7 +84,8 @@ const scope = demo
   : 'staff-' + session.initial.actor;
 
 const rootPrefix = 'open-schedule-v2:' + scope + ':';
-let prefix = rootPrefix;
+let prefix = rootPrefix,
+  live;
 import { archiveReader, delta, withDelta, archiveWeek, weeklyOverrides, applyOverrides } from './archive.js';
 import { monthKey } from './schedule.js';
 const bundled = $('schedule-data')?.textContent.trim();
@@ -136,7 +139,17 @@ function pack(obj) {
 function unpack(text) {
   return text ? JSON.parse(fflate.strFromU8(fflate.unzlibSync(decode(text)))) : null;
 }
+function draftKeys() {
+  return live?.active ? live.pages.map((p) => prefix + p) : Object.keys(localStorage);
+}
 function stored(k, compressed = false) {
+  if (live?.active && k.startsWith(prefix)) {
+    const name = k.slice(prefix.length);
+    if (name.startsWith('overrides-')) {
+      return Array.from({ length: 7 }, (_, i) => live.read('week-' + name.slice(10) + '-' + i) || {});
+    }
+    return live.read(name);
+  }
   try {
     const v = localStorage.getItem(k);
     return compressed ? unpack(v) : JSON.parse(v);
@@ -152,7 +165,26 @@ function baseTab(i) {
   return archive.cache.get(i);
 }
 function archiveTab(i) {
-  return withDelta(baseTab(i), stored(prefix + 'tab-' + i, true));
+  const base = baseTab(i),
+    diff = stored(prefix + 'tab-' + i, true);
+  if (!live?.active || !diff) return withDelta(base, diff);
+  // The server cannot know an imported workbook's dimensions. Discard
+  // out-of-bounds entries before using row and column indexes in the grid.
+  const safe = {};
+  for (const [field, values] of Object.entries(diff)) {
+    safe[field] = {};
+    for (const [k, v] of Object.entries(values)) {
+      if (field === 'widths' || field === 'heights') {
+        if (+k >= (field === 'widths' ? base.cols : base.rows)) continue;
+      } else {
+        const [x, y] = coords(k),
+          span = field === 'merges' && v ? v : [1, 1];
+        if (x + span[0] > base.cols || y + span[1] > base.rows) continue;
+      }
+      safe[field][k] = v;
+    }
+  }
+  return withDelta(base, safe);
 }
 function mountArchive(data) {
   const first = data.tabs.find((t) => t.month && !t.hidden) || data.tabs[0];
@@ -266,7 +298,7 @@ function initialWeek(id) {
       resolveNamedTab,
     );
   else {
-    const sample = demo && !bundled && id === getWeekId(new Date());
+    const sample = demo && !live?.active && !bundled && id === getWeekId(new Date());
     weekBase = { ...weeklyBook(id, sample), sample };
   }
   const overrides = stored(prefix + 'overrides-' + id, true);
@@ -357,7 +389,24 @@ function notice(text) {
   $('toast').hidden = false;
   toastTimer = setTimeout(() => ($('toast').hidden = true), 3800);
 }
-function persist() {
+function persist(before) {
+  if (live?.active) {
+    if (before) {
+      const changes = {};
+      for (const [i, s] of book.sheets.entries()) {
+        if (same(before.sheets[i], s)) continue;
+        const original = book.week
+          ? weekBase.sheets[i]
+          : book.tab != null
+            ? baseTab(book.tab)
+            : template(book.monthId);
+        changes[pageId(book, i)] = delta(original, s);
+      }
+      live.stage(changes);
+    }
+    live.update();
+    return;
+  }
   try {
     if (platform) {
       if (book.week && week !== book.week) {
@@ -418,7 +467,7 @@ function change(label, mutate, redraw = true) {
   while (back.length > 60 || (back.reduce((n, h) => n + h.before.length, 0) > 12000000 && back.length > 1))
     back.shift();
   forward.length = 0;
-  persist();
+  persist(live?.active ? JSON.parse(before) : null);
   if (redraw) render();
   else {
     paint();
@@ -432,8 +481,9 @@ function history(redo = false) {
   if (!entry) return notice(redo ? '다시 실행할 작업이 없습니다.' : '실행 취소할 작업이 없습니다.');
   target.push({ ...entry, before: JSON.stringify(book), sel: [...sel] });
   sel = entry.sel;
+  const prior = book;
   book = JSON.parse(entry.before);
-  persist();
+  persist(prior);
   render();
 }
 function focusGrid() {
@@ -457,6 +507,7 @@ function go(value) {
   select([Math.min(x, r), Math.min(y, b), Math.max(x, r), Math.max(y, b)], true);
 }
 function syncSelection() {
+  live?.selection();
   const [x, y, r, b] = sel,
     cur = cell();
   const start = addr(x, y),
@@ -686,6 +737,7 @@ function render(reset = false) {
         const area = td.querySelector('textarea');
         if (area) {
           area.setAttribute('aria-label', '셀 편집');
+          queueMicrotask(() => live?.selection());
           area.addEventListener('input', () => {
             input.value = area.value;
           });
@@ -723,6 +775,7 @@ function render(reset = false) {
   ws.content.scrollLeft = left;
   ws.content.scrollTop = top;
   if (finder.visible) finder.refresh();
+  live?.update();
 }
 function resizeTitle() {
   $('measure').textContent = $('title').value || '제목 없음';
@@ -983,7 +1036,7 @@ const lists = {
     ['download', '다운로드 (.xlsx)', 'file_download'],
     null,
     ['rename', '이름 바꾸기', 'drive_file_move'],
-    ['save', '이 기기에 저장', 'cloud_done', meta + 'S'],
+    ['save', '저장 상태 확인', 'cloud_done', meta + 'S'],
     ['print', '인쇄', 'print', meta + 'P'],
   ],
   수정: [
@@ -1374,7 +1427,7 @@ function openWorkbookSearch() {
     : book.sheets.map((s, i) => ({ i, name: s.name, load: () => s }));
   if (monthly) {
     const months = new Set(book.tab == null ? [book.monthId] : []);
-    for (const key of Object.keys(localStorage)) {
+    for (const key of draftKeys()) {
       if (key.startsWith(prefix + 'month-')) months.add(key.slice((prefix + 'month-').length));
     }
     for (const id of [...months].sort()) {
@@ -1480,13 +1533,13 @@ async function downloadArchive() {
   if (!saved) throw Error('기기 저장 공간이 부족합니다. 현재 시트를 따로 내려받으세요.');
   const changes = [];
   for (const tab of archive.tabs) {
-    const diff = unpack(localStorage.getItem(prefix + 'tab-' + tab.i));
-    if (diff) changes.push({ tab, diff });
+    const diff = stored(prefix + 'tab-' + tab.i, true);
+    if (diff && Object.keys(diff).length) changes.push({ tab, diff });
   }
-  for (const key of Object.keys(localStorage).sort()) {
+  for (const key of draftKeys().sort()) {
     if (!key.startsWith(prefix + 'month-')) continue;
     const id = key.slice((prefix + 'month-').length);
-    if (!/^\d{4}-\d{2}$/.test(id) || !Object.keys(unpack(localStorage.getItem(key)) || {}).length) continue;
+    if (!/^\d{4}-\d{2}$/.test(id) || !Object.keys(stored(key, true) || {}).length) continue;
     const s = localMonth(id);
     if (archive.tabs.some((t) => t.name === s.name)) continue;
     const tab = {
@@ -1554,6 +1607,8 @@ function run(id, anchor, tabMenu = false) {
   const s = sheet(),
     c = cell(),
     [x, y, r, b] = sel;
+  if (live?.active && ['new', 'open', 'fromAdmin', 'example', 'template'].includes(action))
+    return notice('개인 초안으로 돌아간 뒤 파일을 열 수 있습니다.');
   if (Object.hasOwn(lists, id)) return showList(id, anchor);
   if (['bold', 'italic', 'strike', 'underline', 'wrap', 'rotate'].includes(id)) return toggle(id);
   if (['align', 'vertical', 'border', 'font', 'size', 'num'].includes(action))
@@ -1702,6 +1757,7 @@ function run(id, anchor, tabMenu = false) {
       return download().catch((e) => notice(e.message));
     case 'save':
       persist();
+      if (live?.active) return notice($('save-status').textContent);
       return notice(
         saved
           ? '현재 브라우저에 저장했습니다. 구글 드라이브에는 전송되지 않습니다.'
@@ -1723,7 +1779,7 @@ function run(id, anchor, tabMenu = false) {
     case 'info':
       return modal(
         'Open Schedule v2',
-        '유스나루 직원용 편집기입니다. 초안은 브라우저에 저장됩니다. 직원 계정에서 신청한 항목만 담당자의 승인을 거쳐 예약됩니다. 체험 모드는 운영 예약에 연결되지 않습니다.\n\n파일 메뉴에서 .xlsx 사본을 내려받을 수 있습니다. 지원하지 않는 서식과 수식이 있을 수 있으니 원본은 따로 보관하세요.\n\nJspreadsheet CE · jSuites · fast-formula-parser · ExcelJS · fflate · Material Icons · Roboto',
+        '개인 초안은 브라우저에 저장됩니다. 직원 공동 편집을 시작하면 선택 위치와 셀 변경이 다른 직원에게 표시됩니다. 직원 계정에서 신청한 항목만 담당자의 승인을 거쳐 예약됩니다. 체험 모드는 운영 예약에 연결되지 않습니다.\n\n파일 메뉴에서 .xlsx 사본을 내려받을 수 있습니다. 지원하지 않는 서식과 수식이 있을 수 있으니 원본은 따로 보관하세요.\n\nJspreadsheet CE · jSuites · fast-formula-parser · ExcelJS · fflate · Material Icons · Roboto',
       );
     case 'shortcut':
       return modal(
@@ -1738,7 +1794,7 @@ function run(id, anchor, tabMenu = false) {
           meta +
           'F / G　찾기 / 다음 결과\n' +
           meta +
-          'S　기기에 저장\n' +
+          'S　저장 상태 확인\n' +
           meta +
           'D / R　아래로 / 오른쪽으로 채우기\n' +
           meta +
@@ -2023,7 +2079,7 @@ address.onblur = syncSelection;
 $('open').onchange = async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
-  if (!file) return;
+  if (!file || live?.active) return;
   try {
     if (platform && file.size <= 10485760) {
       const data = archiveReader(new Uint8Array(await file.arrayBuffer()));
@@ -2042,7 +2098,7 @@ $('open').onchange = async (e) => {
           file.name +
             ' · 시트 ' +
             data.tabs.length +
-            '개\n이 기기에서만 열립니다. 다음에 같은 파일을 다시 열면 저장한 수정 사항이 표시됩니다.',
+            '개\n개인 초안으로 엽니다. 같은 파일을 가진 직원과 함께 작업하려면 열고 나서 공동 편집을 시작하세요.',
         );
         return;
       }
@@ -2296,6 +2352,7 @@ if (platform) {
         data.week !== week
       )
         return;
+      if (live?.active) return;
       if (data.error) return notice(data.error);
       if (!data.rows?.length) return notice('선택한 주에 불러올 예약이 없습니다.');
       const id = week;
@@ -2315,6 +2372,142 @@ if (platform) {
           '칸으로 이 주의 로컬 초안을 교체합니다. 고정 일정과 외부 휴일은 포함되지 않습니다. 운영 데이터는 그대로 유지됩니다.',
       );
     });
+}
+
+// The collaborative store contains only the overrides made in the shared
+// document. Navigating, exporting and building weekly views read that same store.
+function livePageName(id) {
+  if (id.startsWith('tab-')) return archive?.tabs[+id.slice(4)]?.name || '시트';
+  if (id.startsWith('month-')) return id.slice(6);
+  return formatIsoDate(weekDays(id.slice(5, -2))[+id.at(-1)]);
+}
+function followPeer({ page, range }) {
+  if (page !== pageId(book)) {
+    if (page.startsWith('tab-')) {
+      const i = +page.slice(4);
+      if (!archive?.tabs[i]) return notice('같은 원본 파일을 열어 주세요.');
+      openArchiveTab(i);
+    } else if (page.startsWith('month-')) openMonth(new Date(page.slice(6) + '-01T00:00:00'));
+    else visitWeek(page.slice(5, -2), +page.at(-1));
+  }
+  try {
+    go(range);
+  } catch {
+    notice('선택한 범위를 표시할 수 없습니다.');
+  }
+}
+function liveCursor() {
+  const a = first(),
+    b = addr(sel[2], sel[3]);
+  return {
+    page: pageId(book),
+    range: a === b ? a : a + ':' + b,
+    editing: !!ws?.edition || (document.activeElement === input && !input.readOnly),
+  };
+}
+// Carry unrelated peer changes into every undo/redo snapshot. Stop at the
+// first overlapping edit so that undo cannot restore a colleague's old value.
+function updateHistory(stack, prior, next) {
+  const changes = next.sheets.map((s, i) => delta(prior.sheets[i], s));
+  for (let n = stack.length - 1; n >= 0; n--) {
+    const snapshot = JSON.parse(stack[n].before);
+    for (const [i, theirs] of changes.entries()) {
+      if (!Object.keys(theirs).length) continue;
+      const mine = delta(prior.sheets[i], snapshot.sheets[i]);
+      const { conflicts } = rebasePage({}, mine, theirs);
+      if (conflicts.length) {
+        stack.splice(0, n + 1);
+        return;
+      }
+      snapshot.sheets[i] = withDelta(snapshot.sheets[i], theirs);
+    }
+    stack[n].before = JSON.stringify(snapshot);
+  }
+}
+// Apply unrelated edits even during composition. A change to the editor's target
+// or to its geometry waits until the user has committed or cancelled the input.
+function canPatchLive(pages, base) {
+  if (!(ws?.edition || document.activeElement === input) || dialog.open || $('staffDialog').open)
+    return false;
+  const id = pageId(book);
+  for (const [key, page] of Object.entries(pages)) {
+    if (key !== id) return false;
+    const prior = base[id] || {};
+    for (const field of ['merges', 'heights', 'widths']) if (!same(page[field], prior[field])) return false;
+    let overlaps = false;
+    each(sel, (k) => {
+      if (!same(page.cells?.[k], prior.cells?.[k])) overlaps = true;
+    });
+    if (overlaps) return false;
+  }
+  return true;
+}
+function patchLiveGrid(prior) {
+  const old = prior.sheets[book.index],
+    next = sheet();
+  if (!['merges', 'heights', 'widths'].every((key) => same(old[key], next[key]))) return false;
+  for (const [key, c] of Object.entries(delta(old, next).cells || {})) {
+    const [x, y] = coords(key);
+    const td = ws.records[y][x].element;
+    ws.options.data[y][x] = c?.v || '';
+    if (+td.dataset.x !== x || +td.dataset.y !== y) continue;
+    td.textContent = '';
+    for (const prop of [
+      'backgroundColor',
+      'color',
+      'fontWeight',
+      'fontStyle',
+      'writingMode',
+      'fontFamily',
+      'fontSize',
+      'textDecoration',
+      'textAlign',
+      'verticalAlign',
+      'whiteSpace',
+      'overflowWrap',
+    ])
+      td.style[prop] = '';
+    td.style.removeProperty('--br');
+    delete td.dataset.options;
+    delete td.dataset.note;
+    td.removeAttribute('title');
+  }
+  // The grid's editing callbacks close over this original sheet object.
+  Object.assign(old, next);
+  book.sheets[book.index] = old;
+  paint();
+  if (!ws.edition) syncSelection();
+  return true;
+}
+function loadShared(reset, changed = []) {
+  const prior = book;
+  if (book.week) {
+    if (!reset && changed.every((id) => id.startsWith('week-') && !id.startsWith('week-' + book.week + '-')))
+      return;
+    const i = book.index;
+    book = initialWeek(book.week);
+    book.index = i;
+  } else if (book.tab != null) openArchiveTab(book.tab, false);
+  else openMonth(month, false);
+  if (reset) {
+    back.length = forward.length = 0;
+    clip = brush = null;
+    $('panel').hidden = true;
+    saved = true;
+  } else {
+    if (same(book.sheets, prior.sheets)) {
+      // Grid callbacks keep a reference to the active sheet.
+      book = prior;
+      paint();
+      if (!ws.edition) syncSelection();
+      return;
+    }
+    updateHistory(back, prior, book);
+    updateHistory(forward, prior, book);
+    if (!$('panel').hidden) $('panel').hidden = true;
+    if (patchLiveGrid(prior)) return;
+  }
+  render();
 }
 let workflow, discussion;
 initTools();
@@ -2351,6 +2544,29 @@ if (platform) {
     (comment) => bookingBlock(book, sel, locations, read, comment),
     markRequests,
   );
+  live = collaboration({
+    session: staffSession,
+    grid,
+    dialog,
+    modal,
+    body,
+    notice,
+    location: liveCursor,
+    archive: () => archive,
+    pageName: livePageName,
+    follow: followPeer,
+    reload: loadShared,
+    bundled: !!bundled,
+    identity: () => workflow.identity(),
+    canPatch: canPatchLive,
+    occupied: () =>
+      !!ws?.edition ||
+      dialog.open ||
+      $('staffDialog').open ||
+      !popup.hidden ||
+      document.activeElement?.matches('textarea,input,select'),
+    cellAt: (x, y) => ws?.records[y]?.[x]?.element,
+  });
   $('staffDialog').onclose = () => {
     document.body.classList.remove('show-dates');
     focusGrid();
@@ -2367,3 +2583,17 @@ if (platform && !demo && !embedded && book.week) {
     window.history.replaceState(null, '', location.pathname);
   }
 }
+
+if (platform && demo && location.hash.startsWith('#shared=')) {
+  const page = location.hash.slice(8);
+  if (/^(week-\d{4}-W(0[1-9]|[1-4]\d|5[0-3])-[0-6]|month-\d{4}-(0[1-9]|1[0-2])|tab-\d{1,3})$/.test(page)) {
+    const picker = document.querySelector('[aria-label="체험 계정"]');
+    picker.value = 'manager';
+    picker.dispatchEvent(new Event('change'));
+    followPeer({ page, range: page.startsWith('week-') ? 'B2' : 'A1' });
+    try {
+      window.history.replaceState(null, '', location.href.split('#')[0]);
+    } catch {}
+    live.start();
+  }
+} else live?.resume();

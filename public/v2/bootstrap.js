@@ -44,7 +44,15 @@ async function start() {
   onAuthStateChanged(auth, (account) => {
     if (account?.uid !== user.uid) location.replace('../');
   });
-  const session = { initial, call };
+  const session = {
+    initial,
+    call,
+    token: async () => {
+      if (auth.currentUser?.uid !== user.uid) throw Error('다시 로그인해 주세요.');
+      return user.getIdToken();
+    },
+    deny: () => deny('활성 직원 계정만 시간표를 사용할 수 있습니다.'),
+  };
   if (!initial.staff) {
     deny('교실 담당자 관리');
     if (initial.admin) setupStaff(session);
