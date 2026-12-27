@@ -16,6 +16,7 @@ export function collaboration(hooks) {
   const offline = session.offline;
   const resumeKey =
     'open-schedule-v2:sharing:' + (offline ? 'trial:' + window.location.pathname : session.initial.actor);
+  let visible = true;
   let current,
     joining = false,
     timer,
@@ -85,6 +86,7 @@ export function collaboration(hooks) {
       client: state.client,
       since: state.draft.revision,
       cursor,
+      away: !visible,
       moved: state.last !== token,
     };
   }
@@ -189,7 +191,7 @@ export function collaboration(hooks) {
         if (Object.keys(draft.writes()).length) delay = 60;
       }
       state.failures = 0;
-      if (document.hidden) delay = 3500;
+      if (document.hidden || !visible) delay = 3500;
     } catch {
       state.failures = (state.failures || 0) + 1;
       state.error = draft.dirty ? '미전송 · 재연결 중' : '재연결 중';
@@ -271,6 +273,10 @@ export function collaboration(hooks) {
     start();
   }
   return {
+    setVisible(next) {
+      visible = next;
+      schedule(0);
+    },
     stage,
     start,
     resume,

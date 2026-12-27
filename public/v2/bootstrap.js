@@ -7,7 +7,7 @@ function deny(text) {
   document.body.replaceChildren(gate);
   gate.textContent = text;
   const link = document.createElement('a');
-  link.href = '../';
+  link.href = '../?view=classic';
   link.target = '_top';
   link.textContent = '예약 홈으로 돌아가기';
   gate.append(document.createElement('p'), link);

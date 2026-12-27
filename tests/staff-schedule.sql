@@ -35,6 +35,13 @@ begin
   begin perform staff_schedule('student','state','{}'); raise exception 'youth'; exception when insufficient_privilege then null; end;
   begin perform staff_schedule('inactive','state','{}'); raise exception 'inactive'; exception when insufficient_privilege then null; end;
   begin perform staff_schedule('A','assign',assignment); raise exception 'admin'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('student','layout','{"layout":"sheet"}'); raise exception 'requires staff'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('inactive','layout','{"layout":"sheet"}'); raise exception 'requires active'; exception when insufficient_privilege then null; end;
+  begin perform staff_schedule('admin','layout','{"layout":"sheet"}'); raise exception 'admin without staff'; exception when insufficient_privilege then null; end;
+  assert staff_schedule('A','layout','{"layout":"sheet","uid":"C"}')->>'layout'='sheet';
+  assert (select data->>'staffLayout'='sheet' and data->>'userType'='staff' from app_users where id='A');
+  assert (select not data?'staffLayout' from app_users where id='C');
+  begin perform staff_schedule('A','layout','{"layout":"split"}'); raise exception 'unexpected layout'; exception when raise_exception then assert sqlerrm='invalid staff layout'; end;
   perform staff_schedule('admin','assign',assignment);
   a:=staff_schedule('A','submit',batch)->'requests'->0;
   b:=staff_schedule('C','submit',batch)->'requests'->0;

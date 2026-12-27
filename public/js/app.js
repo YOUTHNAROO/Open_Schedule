@@ -15,6 +15,32 @@ import { loadFavorites } from './favorites.js';
 import { setupSimpleMode, applySimpleModeUI, resetSimpleModeOnLogout } from './simple.js';
 import { openArchiveViewer, loadArchiveData, exportCurrentExcel } from './archive.js';
 import { weeklyReset } from './fixed.js';
+import { mountStaffLayout, layoutFields } from './staff-layout.js';
+
+async function saveStaffLayout(id, layout) {
+    const account = auth.currentUser;
+    if (account?.uid !== id || S.currentUser?.userType !== 'staff') throw Error('직원 로그인이 필요합니다.');
+    const response = await fetch(window.ENV.SUPABASE_URL + '/functions/v1/staff-schedule', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', apikey: window.ENV.SUPABASE_ANON_KEY },
+        body: JSON.stringify({ action: 'layout', payload: { layout }, idToken: await account.getIdToken() }),
+    });
+    const result = await response.json();
+    if (!response.ok || result.actor !== id || result.layout !== layout) throw Error('저장 실패');
+}
+
+function setStaffWorkspace(user) {
+    mountStaffLayout({
+        user, state: S, save: saveStaffLayout, notify: showToast,
+        selectDate({week, day}) {
+            if (S.currentWeekId !== week) {
+                S.activeDay = day;
+                window.navigateToWeek(week);
+                if (S.simpleMode && S.simpleStep === 3) window.renderSimpleStep3?.();
+            } else if (S.activeDay !== day) switchDay(day);
+        },
+    });
+}
 
 // ==================== INIT ====================
 // 런타임 설정(app_settings) 로드: 예약 승인 on/off, 초대코드 필수 on/off.
@@ -144,6 +170,7 @@ async function initApp() {
 
     // Firebase Auth 상태 리스너 (세션 관리용)
     onAuthStateChanged(auth, async (user) => {
+        setStaffWorkspace(null);
         if (user) {
             try {
                 // Supabase에서 유저 데이터 조회
@@ -173,6 +200,7 @@ async function initApp() {
                     } catch {}
                 }
 
+                if (auth.currentUser?.uid !== user.uid) return;
                 if (userRow && userRow.is_active) {
                     S.currentUser = {
                         id: user.uid,
@@ -180,6 +208,7 @@ async function initApp() {
                         displayName: userRow.display_name || userRow.name,
                         role: userRow.role,
                         userType: userRow.data?.userType || 'youth',
+                        ...layoutFields(userRow.data?.userType, userRow.data?.staffLayout),
                         allowedTeams: userRow.allowed_teams || [],
                         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
                         department: (userRow.data && userRow.data.department) || '',
@@ -197,6 +226,7 @@ async function initApp() {
 
                     hideModal('login-modal');
                     updateHeader();
+                    setStaffWorkspace(S.currentUser);
                     renderTeamSelectors();
                     renderAdminSection();
                     renderMobileTeamSelectors(); updateMobileBottomBar();
@@ -229,6 +259,7 @@ async function initApp() {
                     showModal('login-modal');
                 }
             } catch (e) {
+                setStaffWorkspace(null);
                 console.error('인증 정보 로드 에러:', e);
                 await signOut(auth);
                 S.currentUser = null;

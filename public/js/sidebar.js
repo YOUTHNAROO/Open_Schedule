@@ -3,7 +3,7 @@ import { HOURS, DAYS, FLOORS, ALL_ROOMS } from './constants.js';
 import { getWeekId, esc, getWeekDateRange, getWeeksInMonth, formatWeekLabel } from './utils.js';
 import { showToast } from './ui.js';
 import { addFixedScheduleRange } from './fixed.js';
-import { clearAllSubscriptions, subscribeToReservations, subscribeToFixedSchedules, subscribeToActivityLogs, subscribeRoomBlocks } from './data.js';
+import { subscribeToRequests, subscribeToReservations, subscribeToFixedSchedules, subscribeToActivityLogs, subscribeRoomBlocks } from './data.js';
 import { renderDayTabs } from './render.js';
 
 // ==================== LEFT NAV SIDEBAR ====================
@@ -58,8 +58,9 @@ function navigateToWeek(weekId) {
     if (weekEl) weekEl.textContent = formatWeekLabel(S.currentWeekId);
     const { start } = getWeekDateRange(weekId);
     leftNavMonth = new Date(start.getFullYear(), start.getMonth(), 1);
-    clearAllSubscriptions();
+    // Keep presence, alerts and holidays subscribed when only the week changes.
     subscribeToReservations();
+    subscribeToRequests();
     subscribeToFixedSchedules();
     subscribeToActivityLogs();
     subscribeRoomBlocks();

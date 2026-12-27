@@ -229,7 +229,9 @@ function subscribeToReservations() {
 
     let prevRaw = {};
 
+    const { currentWeekId, activeDay, currentUser } = S;
     const handleRows = (rows) => {
+        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser) return;
         const newRaw = {};
         rows.forEach(row => { newRaw[row.key] = rowToReservation(row); });
 
@@ -274,7 +276,9 @@ function subscribeToReservations() {
 function subscribeToRequests() {
     if (S.unsubRequests) { S.unsubRequests(); S.unsubRequests = null; }
 
+    const { currentWeekId, activeDay, currentUser } = S;
     const handleRows = (rows) => {
+        if (S.currentWeekId !== currentWeekId || S.activeDay !== activeDay || S.currentUser !== currentUser) return;
         const map = {};
         (rows || []).forEach(row => {
             const r = rowToRequest(row);

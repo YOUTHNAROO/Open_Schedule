@@ -42,6 +42,16 @@ declare
   doc_key text; cell_key text; message text;
   staff_names jsonb; managers jsonb; inbox jsonb; actor_name text;
 begin
+  if p_action='layout' then
+    if coalesce(p_payload->>'layout','') not in ('classic','sheet') then
+      raise exception 'invalid staff layout';
+    end if;
+    update public.app_users
+      set data=jsonb_set(data,'{staffLayout}',to_jsonb(p_payload->>'layout'),true)
+      where id=p_uid and is_active is true and data->>'userType'='staff';
+    if not found then raise insufficient_privilege; end if;
+    return jsonb_build_object('actor',p_uid,'staff',true,'layout',p_payload->>'layout');
+  end if;
   select * into actor from public.app_users where id=p_uid and is_active is true for share;
   if not found then raise insufficient_privilege; end if;
   admin:=coalesce(actor.role in ('admin','superadmin'),false);

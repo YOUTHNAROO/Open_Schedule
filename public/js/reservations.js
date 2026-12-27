@@ -1,5 +1,6 @@
 import { supabase, dbInsert, dbUpsert, dbUpdate, dbDelete, dbGet, dbGetMany, dbRpc } from './supabase.js';
 import S from './state.js';
+import { openStaffSlot } from './staff-layout.js';
 import { HOURS, ALL_ROOMS, DAYS, FEATURES } from './constants.js';
 import { esc, getTeam, getTeamLeaderName, isAdmin, isSameBookingGroup, koErr } from './utils.js';
 import { showToast, showModal, hideModal, showConfirm, expandHourRange, setupPersonTagInput, setupTagInput } from './ui.js';
@@ -330,7 +331,7 @@ function openBookingModal({ hour = null, room = null, isRange = false, preHour =
 // of the separate youth team's first-come/approval setting.
 function openStaffSchedule(hour, room) {
     const query = new URLSearchParams({ week: S.currentWeekId, day: S.activeDay, room: room || '', hour: hour || '' });
-    window.location.assign('./v2/?' + query);
+    if (!openStaffSlot(Object.fromEntries(query))) window.location.assign('./v2/?' + query);
 }
 async function makeReservation(hour, room) {
     if (S.currentUser?.userType === 'staff') return openStaffSchedule(hour, room);

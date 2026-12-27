@@ -35,7 +35,7 @@ import {
 } from './model.js';
 import { loadFile, exportFile, fonts, MAX_CELLS } from './workbook.js';
 
-import { platform, embedded, demo, setupPlatform, renderDates, statusText } from './platform.js';
+import { platform, embedded, staffHome, demo, setupPlatform, renderDates, statusText } from './platform.js';
 import {
   weeklyBook,
   weekPreview,
@@ -325,7 +325,7 @@ if (platform) {
   }
   setupPlatform();
   if (bundled) mountArchive(archiveReader(decode(bundled)));
-  if (!demo && !embedded) {
+  if (!demo && (!embedded || staffHome)) {
     const params = new URLSearchParams(location.search);
     const id = params.get('week'),
       day = DAYS.findIndex((d) => d.id === params.get('day'));
@@ -347,7 +347,7 @@ const sheet = () => book.sheets[book.index];
 let pasteOnly = false;
 let ws,
   sel = [0, 0, 0, 0],
-  zoom = 100,
+  zoom = 80,
   clip,
   read,
   refreshing = false,
@@ -868,6 +868,11 @@ function refreshTabs() {
   if (platform) {
     $('daybar').classList.remove('archives');
     renderDates(month, week, book, saved);
+    if (staffHome && book.week)
+      parent.postMessage(
+        { type: 'staff-sheet:date', week: book.week, day: DAYS[book.index].id },
+        location.origin,
+      );
     archiveControls();
     return;
   }
@@ -1112,7 +1117,7 @@ const lists = {
   allTabs: () => book.sheets.map((s, i) => ['tab:' + i, s.name, i === book.index ? 'check' : 'table_chart']),
   fonts: fonts.map((f) => ['font:' + f, f]),
   sizes: [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48].map((n) => ['size:' + n, String(n)]),
-  zooms: [50, 75, 90, 100, 110, 125, 150, 200].map((n) => ['zoom:' + n, n + '%']),
+  zooms: [50, 75, 80, 90, 100, 110, 125, 150, 200].map((n) => ['zoom:' + n, n + '%']),
   number: [
     ['num:', '자동'],
     ['num:plain', '숫자'],
@@ -1185,7 +1190,7 @@ function initTools() {
     tool('redo', '재실행', 'redo'),
     tool('print', '인쇄', 'print'),
     tool('brush', '서식 복사', 'format_paint'),
-    btn('zooms', '확대/축소', '100%<i></i>'),
+    btn('zooms', '확대/축소', zoom + '%<i></i>'),
     sep(),
     btn('won', '통화 형식', '₩', 'small'),
     btn('percent', '백분율 형식', '%', 'small'),
@@ -1229,7 +1234,8 @@ function initTools() {
         .map((a) => [a[0], a]),
     );
     lists['파일'] = platformMenus.file.map((id) => actions[id]);
-    if (embedded) lists['파일'].unshift(['fromAdmin', '기존 주간 예약 불러오기', 'table_chart']);
+    if (embedded && !staffHome)
+      lists['파일'].unshift(['fromAdmin', '기존 주간 예약 불러오기', 'table_chart']);
 
     actions.specialPaste = ['specialPaste', '선택하여 붙여넣기', 'content_paste_go', '›'];
     lists.context = platformMenus.context.map((id) => actions[id]);
@@ -2342,7 +2348,7 @@ if (platform) {
     const [year, m] = e.target.value.split('-').map(Number);
     if (year >= 1900 && year <= 9999 && m) visitMonth(new Date(year, m - 1, 1));
   };
-  if (embedded)
+  if (embedded && !staffHome)
     window.addEventListener('message', (event) => {
       const data = event.data;
       if (
@@ -2597,3 +2603,30 @@ if (platform && demo && location.hash.startsWith('#shared=')) {
     live.start();
   }
 } else live?.resume();
+
+if (staffHome && platform && !demo) {
+  window.addEventListener('message', (event) => {
+    if (event.origin !== location.origin || event.source !== parent) return;
+    const data = event.data;
+    if (data?.type === 'staff-home:visibility') {
+      live?.setVisible(data.visible === true);
+      if (data.visible) window.dispatchEvent(new Event('resize'));
+      return;
+    }
+    if (data?.type !== 'staff-home:focus') return;
+    const day = DAYS.findIndex((d) => d.id === data.day);
+    if (day < 0 || !/^20\d\d-W(?:0[1-9]|[1-4]\d|5[0-3])$/.test(data.week)) return;
+    if (dialog.open || $('staffDialog')?.open) {
+      notice('열린 창을 닫고 다시 선택해 주세요.');
+      return;
+    }
+    if (ws?.edition) ws.closeEditor(ws.edition[0], true);
+    if (document.activeElement === input) input.blur();
+    month = weekDays(data.week)[day];
+    if (book.week !== data.week || book.index !== day) visitWeek(data.week, day);
+    const col = ALL_ROOMS.indexOf(data.room) + 1;
+    const row = Math.max(1, 1 + 2 * HOURS.indexOf(data.hour));
+    if (col && book.week === data.week) select([col, row, col, row], true);
+  });
+  parent.postMessage({ type: 'staff-sheet:ready' }, location.origin);
+}

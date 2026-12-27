@@ -15,6 +15,7 @@ import {
 const params = new URLSearchParams(location.search);
 export const platform = params.get('mode') !== 'full';
 export const embedded = window.parent !== window;
+export const staffHome = embedded && params.get('surface') === 'staff';
 export const demo = params.has('demo') || location.protocol === 'file:';
 const $ = (id) => document.getElementById(id);
 function button(action, title, label, icon) {
@@ -72,7 +73,7 @@ export function setupPlatform() {
   $('tab-actions').replaceChildren();
   $('tab-scroll').replaceChildren();
   $('side-toggle').replaceChildren();
-  if (embedded) {
+  if (embedded && !staffHome) {
     const exit = button('backToAdmin', '관리자 메뉴로 돌아가기', '관리자 메뉴', 'keyboard_arrow_left');
     exit.id = 'back-admin';
     sidebar.prepend(exit);

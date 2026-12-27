@@ -5,7 +5,7 @@ import { showToast } from './ui.js';
 import { getRoomBlock, getWebmakerBlock } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 import { makeReservation, showRangeReserveModal } from './reservations.js';
-import { getReservationCardStyle, showBookingTypeModal } from './render.js';
+import { getReservationCardStyle, showBookingTypeModal, switchDay } from './render.js';
 import { updateMobileBottomBar } from './mobile.js';
 
 const MOBILE_BP = 1024;
@@ -170,9 +170,7 @@ function renderSimpleStep2() {
 
     c.querySelectorAll('.simple-day-btn').forEach(btn => {
         btn.addEventListener('click', () => {
-            S.activeDay = btn.dataset.day;
-            window.renderDayTabs && window.renderDayTabs();
-            window.subscribeToReservations && window.subscribeToReservations();
+            switchDay(btn.dataset.day);
             goSimpleStep(3);
         });
     });

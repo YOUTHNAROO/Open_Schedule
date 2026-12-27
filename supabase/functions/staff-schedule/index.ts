@@ -70,6 +70,7 @@ Deno.serve(async (req) => {
       ![
         "state",
         "sync",
+        "layout",
         "assign",
         "submit",
         "approve",

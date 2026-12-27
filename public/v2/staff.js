@@ -262,7 +262,7 @@ export function setupStaff(session, getBlock, updateMarkers) {
     responsive.addEventListener('change', place);
     if (!session.offline && window.parent === window) {
       const home = make('a', '예약 홈');
-      home.href = '../';
+      home.href = '../?view=classic';
       appbar.querySelector('strong').after(home);
     }
     const submit = control('예약 신청', () => open(apply), 'staff-apply');

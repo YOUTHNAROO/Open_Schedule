@@ -4,6 +4,7 @@ import { app, auth, db, doc, getDoc, initializeApp, getAuth, deleteApp,
     reauthenticateWithCredential, updatePassword } from './firebase.js';
 import { supabase, dbGet, dbInsert, dbUpdate, dbDelete } from './supabase.js';
 import S from './state.js';
+import { registrationLayout, layoutFields } from './staff-layout.js';
 import { esc, isAdmin, formatPhone, koErr } from './utils.js';
 import { hashAnswer, encryptPassword, decryptPassword } from './crypto.js';
 import { showToast, showModal, hideModal, showConfirm } from './ui.js';
@@ -75,7 +76,9 @@ function refreshRegDisplayName() {
 }
 
 // 초대코드 입력 시 meta + team dept_config 읽어 폼 구성
+let inviteVersion = 0;
 async function applyRegInvite() {
+    const version = ++inviteVersion;
     const inviteCode = document.getElementById('reg-invite')?.value.trim().toUpperCase();
     const statusEl = document.getElementById('reg-invite-status');
     const setStatus = (msg, ok) => {
@@ -92,6 +95,7 @@ async function applyRegInvite() {
     const deptInput = document.getElementById('reg-dept-input');
 
     // 초기화
+    registrationLayout(false);
     _regInviteCtx = null;
     usertypeWrap?.classList.add('hidden');
     teamWrap?.classList.add('hidden');
@@ -104,16 +108,21 @@ async function applyRegInvite() {
     let codeRow;
     try {
         codeRow = await dbGet('invite_codes', { code: inviteCode });
-    } catch { setStatus('초대코드 확인 중 오류가 발생했습니다.', false); return; }
+    } catch { if (version === inviteVersion) setStatus('초대코드 확인 중 오류가 발생했습니다.', false); return; }
+    if (version !== inviteVersion || !usesInvite()) return;
     if (!codeRow) { setStatus('유효하지 않은 초대코드입니다.', false); refreshRegDisplayName(); return; }
     if (codeRow.is_used) { setStatus('이미 사용된 초대코드입니다.', false); refreshRegDisplayName(); return; }
     if (codeRow.expires_at && new Date(codeRow.expires_at) < new Date()) { setStatus('만료된 초대코드입니다.', false); refreshRegDisplayName(); return; }
 
     const meta = codeRow.meta || {};
     const userType = meta.userType === 'staff' ? 'staff' : 'youth';
+    if (S.inviteCodeRequired === false && userType !== 'staff') {
+        setStatus('직원용 초대코드를 입력하세요.', false);
+        return;
+    }
     const allowed = codeRow.allowed_teams || [];
 
-    const ctx = { userType, teamName: null, deptMode: 'none', deptList: [], fixedDept: '', role: codeRow.role || 'user' };
+    const ctx = { inviteCode, userType, teamName: null, deptMode: 'none', deptList: [], fixedDept: '', role: codeRow.role || 'user' };
 
     // 구분 뱃지
     const utInput = document.getElementById('reg-usertype');
@@ -129,6 +138,7 @@ async function applyRegInvite() {
         }
     }
     usertypeWrap?.classList.remove('hidden');
+    registrationLayout(userType === 'staff');
 
     if (userType === 'staff') {
         // 직원: 팀 없음, 부서 자유 입력
@@ -144,6 +154,7 @@ async function applyRegInvite() {
         if (teamId) {
             let team = null;
             try { team = await dbGet('teams', { id: teamId }); } catch {}
+            if (version !== inviteVersion) return;
             if (team) {
                 ctx.teamName = team.name || null;
                 const teamNameEl = document.getElementById('reg-teamname');
@@ -174,13 +185,25 @@ async function applyRegInvite() {
     refreshRegDisplayName();
 }
 
-// S.inviteCodeRequired === false 일 때 초대코드 UI 숨김 + 오픈 가입 모드 (런타임 토글 반영)
+// 공개 가입 중에도 직원은 기존 직원 초대코드로만 가입할 수 있다.
+function usesInvite() {
+    return S.inviteCodeRequired !== false || !!document.getElementById('reg-staff-invite')?.checked;
+}
 function configureRegistrationForm() {
-    const inviteRequired = S.inviteCodeRequired !== false;
+    const inviteRequired = usesInvite();
     const inviteWrap = document.getElementById('reg-invite-wrap');
     const inviteInput = document.getElementById('reg-invite');
     const hint = document.getElementById('reg-dispname-hint');
 
+    let toggle = document.getElementById('reg-staff-entry');
+    if (inviteWrap && !toggle) {
+        toggle = document.createElement('label');
+        toggle.id = 'reg-staff-entry';
+        toggle.innerHTML = '<input id="reg-staff-invite" type="checkbox"> 직원 초대코드로 가입';
+        inviteWrap.before(toggle);
+        toggle.onchange = configureRegistrationForm;
+    }
+    if (toggle) toggle.hidden = S.inviteCodeRequired !== false;
     inviteWrap?.classList.toggle('hidden', !inviteRequired);
     if (inviteInput) {
         inviteInput.required = inviteRequired;
@@ -188,6 +211,9 @@ function configureRegistrationForm() {
     }
 
     if (!inviteRequired) {
+        inviteVersion++;
+        document.getElementById('reg-invite-status')?.classList.add('hidden');
+        registrationLayout(false);
         _regInviteCtx = { userType: 'youth', teamName: null, deptMode: 'none', deptList: [], fixedDept: '', role: 'user' };
         document.getElementById('reg-usertype-wrap')?.classList.add('hidden');
         document.getElementById('reg-team-wrap')?.classList.add('hidden');
@@ -206,9 +232,12 @@ function _setupRegFormListeners() {
     let inviteTimer = null;
     form.addEventListener('input', (e) => {
         const id = e.target?.id;
-        if (id === 'reg-invite' && S.inviteCodeRequired !== false) {
+        if (id === 'reg-invite' && usesInvite()) {
+            inviteVersion++;
+            _regInviteCtx = null;
+            registrationLayout(false);
             clearTimeout(inviteTimer);
-            inviteTimer = setTimeout(() => { applyRegInvite(); }, 350);
+            inviteTimer = setTimeout(() => { if (usesInvite()) applyRegInvite(); }, 350);
         } else if (id === 'reg-name' || id === 'reg-dept-input') {
             refreshRegDisplayName();
         }
@@ -256,7 +285,7 @@ async function reclaimDormantAccount({ code, username, password }) {
 
 async function handleRegister(e) {
     e.preventDefault();
-    const inviteRequired = S.inviteCodeRequired !== false;
+    const inviteRequired = usesInvite();
     const username   = document.getElementById('reg-username')?.value.trim().toLowerCase();
     const realName   = document.getElementById('reg-name')?.value.trim();
     const password   = document.getElementById('reg-password')?.value;
@@ -297,6 +326,12 @@ async function handleRegister(e) {
 
             const meta = codeRow.meta || {};
             userType = meta.userType === 'staff' ? 'staff' : 'youth';
+            if (S.inviteCodeRequired === false && userType !== 'staff') return showErr('직원용 초대코드를 입력하세요.');
+            if (userType === 'staff' && (_regInviteCtx?.userType !== 'staff' || _regInviteCtx?.inviteCode !== inviteCode)) {
+                await applyRegInvite();
+                document.getElementById('reg-layout')?.scrollIntoView({ block: 'center' });
+                return showErr('직원 화면 테마를 확인하고 회원가입을 눌러 주세요.');
+            }
             allowedTeams = codeRow.allowed_teams || [];
             role = codeRow.role || 'user';
             if (userType === 'youth' && allowedTeams[0]) {
@@ -311,6 +346,7 @@ async function handleRegister(e) {
             teamName = null;
         }
 
+        const theme = document.querySelector('#reg-layout input:checked')?.value;
         const dispName = computeDisplayName({ userType, teamName, department, name: realName, role });
         if (!dispName) { showErr('표시명을 생성할 수 없습니다. 이름을 확인해주세요.'); return; }
 
@@ -362,6 +398,7 @@ async function handleRegister(e) {
                 securityAnswerHash: answerHash,
                 encryptedPassword: encPw,
                 userType,
+                ...layoutFields(userType, theme),
                 department: department || '',
             },
         });
@@ -605,6 +642,7 @@ async function loginUser(username, password) {
         displayName: userRow.display_name || userRow.name,
         role: userRow.role,
         userType: userRow.data?.userType || 'youth',
+        ...layoutFields(userRow.data?.userType, userRow.data?.staffLayout),
         allowedTeams: userRow.allowed_teams || [],
         photoUrl: (userRow.data && userRow.data.photoUrl) || null,
         department: (userRow.data && userRow.data.department) || '',
@@ -693,7 +731,6 @@ function updateHeader() {
                 <span>${roleLabel} ${esc(name)}</span>
                 ${isAdmin() ? `<a href="admin.html" class="text-xs text-amber-600 hover:text-amber-800 font-semibold border-l border-amber-200 pl-2 transition-colors">관리</a>` : ''}
             </div>
-            ${S.currentUser.userType === 'staff' ? '<a href="./v2/" class="text-xs whitespace-nowrap text-teal-700 font-bold px-2 py-1.5 rounded-lg bg-teal-50">직원 시간표</a>' : ''}
             <!-- Mobile Avatar -->
             ${S.currentUser.photoUrl
                 ? `<img src="${esc(S.currentUser.photoUrl)}" class="sm:hidden w-8 h-8 rounded-full object-cover border border-white shadow-sm" title="${esc(name)}">`

@@ -7,7 +7,7 @@ import { addActivityLog } from './logging.js';
 import { syncGoogleSheets, callGasApi } from './sheets.js';
 import { dispatchKioskWebhook } from './webhooks.js';
 import { supabase } from './supabase.js';
-import { getRoomBlock, getWebmakerBlock } from './data.js';
+import { getRoomBlock, getWebmakerBlock, subscribeToRequests } from './data.js';
 import { isFavorite, toggleFavorite } from './favorites.js';
 
 // ==================== 교실 필터 (전체 / 즐겨찾기) ====================
@@ -57,6 +57,7 @@ window.renderRoomFilterTabs = renderRoomFilterTabs;
 
 // ==================== RENDER ====================
 function renderDayTabs() {
+    window.dispatchEvent(new Event('schedule:date'));
     const c = document.getElementById('day-tabs');
     if (!c) return;
     c.innerHTML = '';
@@ -855,6 +856,7 @@ function switchDay(dayId) {
     S.activeDay = dayId;
     renderDayTabs();
     window.subscribeToReservations && window.subscribeToReservations();
+    subscribeToRequests();
     // 간편모드 시간 목록도 선택한 요일로 맞춘다.
     if (S.simpleMode && S.simpleStep === 3) {
         window.renderSimpleStep3 && window.renderSimpleStep3();
