@@ -30,6 +30,7 @@
     } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
     import { getStorage, ref as storageRef, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-storage.js";
     // Supabase로 데이터 통일 중 — 유저/팀/초대코드는 Supabase, 자격증명은 Firebase Auth.
+    import { createEditorPanel } from './v2/admin-bridge.js';
     import { supabase, dbGet, dbGetMany, dbInsert, dbUpdate, dbDelete } from './js/supabase.js';
     import { parseSheetMatrix, DEFAULT_SHEET_COLOR_MAP } from './js/sheet-parser.js';
 
@@ -111,6 +112,10 @@
     let currentUser = null;
     let teamLeaderIds = [];
     let teamLeaderUsers = [];
+    const editorPanel = createEditorPanel(
+      () => isAdminOrSuper() && auth.currentUser?.uid === currentUser.id ? currentUser : null,
+      supabase, () => setActiveTab('dashboard')
+    );
     let activeTab = 'dashboard';
     let clientIP = '알 수 없음';
     let logPage = { login: 1, activity: 1 };
@@ -832,6 +837,7 @@
 
     // ========== RENDER: TABS ==========
     function setActiveTab(tab) {
+      if (activeTab === 'editor') editorPanel.close();
       activeTab = tab;
       document.querySelectorAll('[data-tab]').forEach(el => {
         const isActive = el.dataset.tab === tab;
@@ -854,6 +860,7 @@
       else if (tab === 'login-logs') await renderLoginLogs(logPage.login);
       else if (tab === 'activity-logs') await renderActivityLogs(logPage.activity);
       else if (tab === 'archive') await renderArchive();
+      else if (tab === 'editor') editorPanel.open();
       else if (tab === 'sheets') await renderSheetsSettings();
       else if (tab === 'webmaker') await renderWebmakerPanel();
       else if (tab === 'kiosk-api') await renderKioskApiPanel();
@@ -3386,6 +3393,7 @@
 
       // Firebase Auth 상태 리스너 연동
       onAuthStateChanged(auth, async (user) => {
+        editorPanel.close();
         if (user) {
           try {
             // 세션 복원: 사용자 데이터는 Supabase app_users(레거시는 자동 이관)
@@ -3770,6 +3778,12 @@
       background: #cbd5e1;
       border-radius: 10px;
     }
+    .editing-schedule { height: 100dvh; overflow: hidden; }
+    .editing-schedule #admin-layout { min-height: 0; max-width: none; padding: 0; }
+    .editing-schedule #admin-layout > :not(main) { display: none; }
+    .editing-schedule #admin-layout main { padding: 0; }
+    #panel-editor, #panel-editor iframe { border: 0; width: 100%; height: 100%; }
+    #panel-editor iframe { display: block; }
   </style>
 </head>
 
@@ -3798,7 +3812,7 @@
   </header>
 
   <!-- Layout -->
-  <div class="flex flex-grow max-w-[1600px] w-full mx-auto p-4 gap-4">
+  <div id="admin-layout" class="flex flex-grow max-w-[1600px] w-full mx-auto p-4 gap-4">
 
     <!-- Sidebar -->
     <aside class="w-56 flex-shrink-0 hidden md:block">
@@ -3807,6 +3821,10 @@
         <button data-tab="dashboard"
           class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
           <i data-lucide="layout-dashboard" class="w-4 h-4 flex-shrink-0"></i> 대시보드
+        </button>
+        <button data-tab="editor"
+          class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
+          <i data-lucide="table-2" class="w-4 h-4 flex-shrink-0"></i> 시간표 편집
         </button>
         <button data-tab="users"
           class="w-full text-left flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm font-semibold text-slate-400 hover:bg-slate-700 hover:text-white transition-all">
@@ -3861,6 +3879,9 @@
       <button data-tab="dashboard"
         class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
           data-lucide="layout-dashboard" class="w-4 h-4"></i>대시보드</button>
+      <button data-tab="editor"
+        class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i
+          data-lucide="table-2" class="w-4 h-4"></i>시간표</button>
       <button data-tab="users"
         class="flex-1 flex flex-col items-center gap-1 py-2 text-slate-400 text-[9px] font-bold"><i data-lucide="users"
           class="w-4 h-4"></i>사용자</button>
@@ -3893,6 +3914,7 @@
     <!-- Main Content -->
     <main class="flex-grow min-w-0 pb-20 md:pb-0">
       <div data-panel="dashboard" id="panel-dashboard"></div>
+      <div data-panel="editor" id="panel-editor" class="hidden"></div>
       <div data-panel="users" id="panel-users" class="hidden"></div>
       <div data-panel="teams" id="panel-teams" class="hidden"></div>
       <div data-panel="login-logs" id="panel-login-logs" class="hidden"></div>

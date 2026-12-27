@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ko">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>시간표 · Open Schedule v2</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="editor.css" />
+    <link rel="stylesheet" href="platform.css" />
+    <script src="vendor/jsuites.js"></script>
+    <script src="vendor/jspreadsheet.js"></script>
+    <script src="vendor/parser.min.js"></script>
+    <script src="vendor/exceljs.min.js"></script>
+    <script type="module" src="editor.js"></script>
+  </head>
+  <body>
+    <header id="header">
+      <button type="button" id="logo" title="Open Schedule v2 · 이 기기의 시간표" data-do="info">
+        <svg viewBox="0 0 36 30" width="36" height="30" aria-hidden="true">
+          <defs>
+            <linearGradient id="green" x2="1" y2=".35">
+              <stop stop-color="#14ad64" />
+              <stop offset=".6" stop-color="#0fc17f" />
+              <stop offset="1" stop-color="#27b5af" />
+            </linearGradient>
+          </defs>
+          <rect x="6" y="5" width="28" height="21" rx="4" fill="#197fa6" />
+          <rect x="1" y="3" width="30" height="24" rx="4" fill="url(#green)" />
+          <path d="M5 10H20M10 6V19" stroke="white" stroke-width="2.4" stroke-linecap="round" />
+        </svg>
+      </button>
+      <div class="heading">
+        <div class="titlebar">
+          <input id="title" aria-label="제목 변경" maxlength="100" autocomplete="off" /><span
+            id="measure"
+          ></span>
+          <div id="document-actions"></div>
+        </div>
+        <nav id="menu" aria-label="메인 메뉴"></nav>
+      </div>
+      <div id="user"></div>
+    </header>
+    <div id="tools" role="toolbar" aria-label="기본">
+      <div id="ribbon"></div>
+      <div id="more"></div>
+      <div id="collapse"></div>
+    </div>
+    <div id="formula">
+      <div id="namebox">
+        <input id="address" value="A1" aria-label="이름 상자" autocomplete="off" /><button
+          data-do="goto"
+          title="범위로 이동"
+          aria-label="범위로 이동"
+        >
+          <i></i>
+        </button>
+      </div>
+      <span class="fx">ƒx</span>
+      <textarea id="input" rows="1" spellcheck="false" aria-label="수식 입력줄"></textarea>
+    </div>
+    <main id="canvas"><div id="grid"></div></main>
+    <footer>
+      <div id="tab-actions"></div>
+      <div id="tabs" aria-label="시트 목록"></div>
+      <div id="tab-scroll"></div>
+      <div id="stat"></div>
+      <div id="side-toggle"></div>
+    </footer>
+    <aside id="panel" hidden></aside>
+    <div id="popup" hidden></div>
+    <dialog id="dialog">
+      <div id="dialog-title"></div>
+      <div id="dialog-body"></div>
+    </dialog>
+    <div id="toast" role="status" hidden></div>
+    <input type="file" accept=".xlsx" id="open" hidden />
+  </body>
+</html>

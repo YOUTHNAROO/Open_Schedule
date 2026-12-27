@@ -1,0 +1,1655 @@
+import { platformMenus, platformTools } from './features.js';
+import { icons } from './vendor/icons.js';
+import {
+  addr,
+  blank,
+  coords,
+  letter,
+  each,
+  mergeKeys,
+  bounds,
+  merge,
+  unmerge,
+  calculate,
+  format,
+  paste,
+  asTSV,
+  setCell,
+  preview,
+  timetable,
+  monthName,
+} from './model.js';
+import { loadFile, exportFile, fonts, MAX_CELLS } from './workbook.js';
+
+import { platform, embedded, demo, setupPlatform, renderDates, statusText } from './platform.js';
+import {
+  weeklyBook,
+  weekPreview,
+  fillFromReservations,
+  isHeader,
+  getWeekId,
+  weekDays,
+  monthWeeks,
+} from './schedule.js';
+const $ = (id) => document.getElementById(id);
+const el = (type, text) => {
+  const e = document.createElement(type);
+  if (text != null) e.textContent = text;
+  return e;
+};
+const svg = (name) => '<svg aria-hidden="true" viewBox="0 0 24 24" class="ico">' + icons[name] + '</svg>';
+const btn = (action, title, content, cls = '') => {
+  const b = el('button');
+  b.dataset.do = action;
+  b.title = title;
+  b.ariaLabel = title;
+  b.className = cls;
+  if (content) b.innerHTML = content;
+  else b.textContent = title;
+  return b;
+};
+const icon = (action, title, name, cls) => btn(action, title, svg(name), cls);
+const sep = () => {
+  const e = el('span');
+  e.className = 'sep';
+  return e;
+};
+const tool = (id, t, name) => icon(id, t, name);
+const drop = (id, t, name) => btn(id, t, svg(name) + '<i></i>');
+const input = $('input'),
+  address = $('address'),
+  popup = $('popup'),
+  dialog = $('dialog'),
+  body = $('dialog-body'),
+  grid = $('grid');
+const scope = embedded ? location.hash.slice(1) : demo ? 'example' : 'standalone';
+const prefix = 'open-schedule-v2:' + scope + ':';
+let week = getWeekId(new Date()),
+  month = new Date(),
+  key = 'open-schedule-v2-workbook-1';
+const create = () => ({ title: '제목 없는 스프레드시트', sheets: [blank('시트1')], index: 0 });
+let book = create(),
+  saved = true;
+function initialWeek(id) {
+  const sample = demo && id === getWeekId(new Date());
+  return { ...weeklyBook(id, sample), sample };
+}
+if (platform) {
+  try {
+    const last = JSON.parse(localStorage.getItem(prefix + 'view'));
+    if (last?.week && /^\d{4}-W\d\d$/.test(last.week)) {
+      week = last.week;
+      month = new Date(last.month);
+    }
+    key = prefix + (last?.imported ? 'import' : week);
+    book = JSON.parse(localStorage.getItem(key)) || initialWeek(week);
+  } catch {
+    saved = false;
+    book = initialWeek(week);
+    key = prefix + week;
+  }
+  setupPlatform();
+} else {
+  try {
+    book = JSON.parse(localStorage.getItem(key)) || book;
+  } catch {
+    saved = false;
+  }
+}
+const sheet = () => book.sheets[book.index];
+let pasteOnly = false;
+let ws,
+  sel = [0, 0, 0, 0],
+  zoom = 100,
+  clip,
+  read,
+  refreshing = false,
+  toastTimer,
+  brush,
+  query = '',
+  filter = false;
+const back = [],
+  forward = [];
+const first = () => addr(sel[0], sel[1]),
+  cell = () => sheet().cells[first()] || {};
+const meta = /Mac|iPhone|iPad/.test(navigator.platform) ? '⌘' : 'Ctrl+';
+function notice(text) {
+  clearTimeout(toastTimer);
+  $('toast').textContent = text;
+  $('toast').hidden = false;
+  toastTimer = setTimeout(() => ($('toast').hidden = true), 3800);
+}
+function persist() {
+  try {
+    if (platform) {
+      if (book.week && week !== book.week) {
+        week = book.week;
+        month = weekDays(week)[3];
+      }
+      key = prefix + (book.week || 'import');
+      localStorage.setItem(
+        prefix + 'view',
+        JSON.stringify({ week, month: month.getTime(), imported: !book.week }),
+      );
+    }
+    localStorage.setItem(key, JSON.stringify(book));
+    saved = true;
+  } catch {
+    saved = false;
+    notice('기기 저장 공간이 부족합니다. 파일로 다운로드해 주세요.');
+  }
+  if (platform) statusText(book, saved);
+  const local = $('document-actions').querySelector('.local');
+  local.textContent = saved ? '로컬' : '미저장';
+  local.title = saved ? '이 브라우저에 자동 저장됨' : '저장되지 않음 · 파일을 다운로드하세요';
+  document.title = book.title + ' · Open Schedule v2';
+}
+function change(label, mutate, redraw = true) {
+  const before = JSON.stringify(book);
+  try {
+    mutate();
+  } catch (err) {
+    book = JSON.parse(before);
+    render();
+    notice(err.message);
+    return;
+  }
+  if (before === JSON.stringify(book)) return;
+  back.push({ label, before, sel: [...sel], time: new Date() });
+  while (back.length > 60 || (back.reduce((n, h) => n + h.before.length, 0) > 12000000 && back.length > 1))
+    back.shift();
+  forward.length = 0;
+  persist();
+  if (redraw) render();
+  else {
+    paint();
+    syncSelection();
+  }
+}
+function history(redo = false) {
+  const from = redo ? forward : back,
+    target = redo ? back : forward;
+  const entry = from.pop();
+  if (!entry) return notice(redo ? '다시 실행할 작업이 없습니다.' : '실행 취소할 작업이 없습니다.');
+  target.push({ ...entry, before: JSON.stringify(book), sel: [...sel] });
+  sel = entry.sel;
+  book = JSON.parse(entry.before);
+  persist();
+  render();
+}
+function focusGrid() {
+  if (dialog.open || !ws) return;
+  jspreadsheet.current = ws;
+  grid.focus({ preventScroll: true });
+}
+function select(rect, scroll = false) {
+  if (!ws) return;
+  sel = rect;
+  focusGrid();
+  ws.updateSelectionFromCoords(...rect);
+  if (scroll) ws.records[rect[1]][rect[0]].element.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function go(value) {
+  const pair = value.toUpperCase().trim().split(':');
+  const [x, y] = coords(pair[0]),
+    [r, b] = coords(pair[1] || pair[0]);
+  if (pair.length > 2 || Math.max(x, r) >= sheet().cols || Math.max(y, b) >= sheet().rows)
+    throw Error('현재 시트 범위 밖입니다.');
+  select([Math.min(x, r), Math.min(y, b), Math.max(x, r), Math.max(y, b)], true);
+}
+function syncSelection() {
+  const [x, y, r, b] = sel,
+    cur = cell();
+  const start = addr(x, y),
+    end = addr(r, b);
+  input.readOnly = isHeader(book, x, y);
+  if (platform) {
+    const s = sheet();
+    $('location').textContent =
+      book.week && x && y
+        ? s.cells[addr(x, 0)]?.v +
+          ' · ' +
+          s.cells[addr(0, y)]?.v +
+          ' – ' +
+          (s.cells[addr(0, b + 1)]?.v || '22:00')
+        : '';
+  }
+  address.value = start + (start === end ? '' : ':' + end);
+  if (document.activeElement !== input) input.value = cur.v || '';
+  for (const key of ['bold', 'italic', 'strike', 'underline']) buttons[key].ariaPressed = String(!!cur[key]);
+  buttons.fonts.firstChild.nodeValue = cur.font || (book.week ? 'Roboto' : 'Arial');
+  buttons.sizes.textContent = cur.size || (book.week ? 10 : 11);
+  buttons.fill.firstChild.style.borderColor = cur.fill || '#fff';
+  buttons.color.firstChild.style.borderColor = cur.color || '#000';
+  buttons.join.disabled = start === end;
+  buttons.join.classList.toggle('active', !!sheet().merges[start]);
+  buttons.brush.classList.toggle('active', !!brush);
+  let sum = 0,
+    n = 0,
+    count = 0;
+  if (start !== end)
+    each(sel, (k) => {
+      const v = sheet().cells[k]?.v;
+      if (v) {
+        count++;
+        if (Number.isFinite(+v)) {
+          sum += +v;
+          n++;
+        }
+      }
+    });
+  $('stat').textContent = n ? '합계: ' + Number(sum.toFixed(8)) : count > 1 ? '개수: ' + count : '';
+}
+function paint() {
+  read = calculate(book.sheets, FormulaParser);
+  for (const [k, c] of Object.entries(sheet().cells)) {
+    const [x, y] = coords(k);
+    const td = ws.records[y][x].element;
+    if (+td.dataset.x !== x || +td.dataset.y !== y || td.classList.contains('editor')) continue;
+    const value = read(sheet(), x, y);
+    td.textContent = format(value, c);
+    const st = td.style;
+    st.backgroundColor = c.fill || '';
+    st.color = c.color || '';
+    st.fontWeight = c.bold ? 'bold' : '';
+    st.fontStyle = c.italic ? 'italic' : '';
+    st.writingMode = c.rotate ? 'vertical-rl' : '';
+    st.fontFamily = c.font || '';
+    st.fontSize = c.size ? c.size + 'pt' : '';
+    st.textDecoration = [c.strike ? 'line-through' : '', c.underline ? 'underline' : ''].join(' ').trim();
+    st.textAlign = c.align || (typeof value === 'number' ? 'right' : 'left');
+    st.verticalAlign = c.vertical || (book.week ? 'middle' : 'bottom');
+    st.whiteSpace = c.wrap ? 'pre-wrap' : 'pre';
+    st.overflowWrap = c.wrap ? 'anywhere' : 'normal';
+    if (c.border) st.setProperty('--br', c.border === 'all' ? 'inset 0 0 0 1px #333' : 'inset 0 -1px #333');
+    if (c.note) {
+      td.dataset.note = '';
+      td.title = c.note;
+    }
+  }
+}
+function render(reset = false) {
+  refreshing = true;
+  const s = sheet();
+  const [left, top] = ws && !reset ? [ws.content.scrollLeft, ws.content.scrollTop] : [0, 0];
+  if (book.week && (reset || (!sel[0] && !sel[1]))) sel = [1, 1, 1, 1];
+  if ((reset && !book.week) || sel[2] >= s.cols || sel[3] >= s.rows) sel = [0, 0, 0, 0];
+  if (ws) {
+    jspreadsheet.current = null;
+    jspreadsheet.destroy(grid, true);
+    grid.replaceChildren();
+    delete grid.tabs;
+  }
+  const data = Array.from({ length: s.rows }, () => Array(s.cols).fill(''));
+  for (const [key, c] of Object.entries(s.cells)) {
+    const [x, y] = coords(key);
+    data[y][x] = c.v || '';
+  }
+  const columns = Array.from({ length: s.cols }, (_, x) => ({
+    title: letter(x),
+    type: 'text',
+    width: s.widths[x] || 100,
+    align: 'left',
+  }));
+  const changed = (inst, changes) => {
+    if (refreshing || inst !== ws) return;
+    change(
+      '셀 수정',
+      () => {
+        for (const { x, y, value } of changes) {
+          const td = inst.records[y][x].element;
+          if (+td.dataset.x !== +x || +td.dataset.y !== +y) continue;
+          if (isHeader(book, +x, +y)) continue;
+          const k = addr(+x, +y);
+          setCell(s, k, { ...s.cells[k], v: String(value ?? '') });
+        }
+      },
+      false,
+    );
+    queueMicrotask(() => {
+      if (inst === ws) {
+        paint();
+        syncSelection();
+      }
+    });
+  };
+  [ws] = jspreadsheet(grid, {
+    worksheets: [
+      {
+        data,
+        columns,
+        worksheetName: 'Sheet1',
+        mergeCells: structuredClone(s.merges),
+        wordWrap: true,
+        defaultRowHeight: 21,
+        allowInsertColumn: false,
+        allowInsertRow: false,
+        allowDeleteRow: false,
+        allowDeleteColumn: false,
+        columnSorting: false,
+        columnDrag: false,
+        rowDrag: false,
+        columnResize: true,
+        rowResize: true,
+        secureFormulas: false,
+        tableOverflow: true,
+        tableWidth: '100%',
+        tableHeight: '100%',
+        selectionCopy: true,
+      },
+    ],
+    parseHTML: false,
+    parseFormulas: false,
+    tabs: false,
+    toolbar: false,
+    contextMenu: () => false,
+    onselection(inst, x, y, r, b) {
+      if (refreshing || inst !== ws) return;
+      sel = [x, y, r, b].map(Number);
+      syncSelection();
+    },
+    onafterchanges: changed,
+    onresizecolumn(inst, x, w) {
+      if (!refreshing) change('열 너비 조정', () => (s.widths[x] = parseInt(w)), false);
+    },
+    onresizerow(inst, y, h) {
+      if (!refreshing) change('행 높이 조정', () => (s.heights[y] = parseInt(h)), false);
+    },
+    oncreateeditor(inst, td) {
+      const area = td.querySelector('textarea');
+      if (area) {
+        area.setAttribute('aria-label', '셀 편집');
+        area.addEventListener('input', () => {
+          input.value = area.value;
+        });
+      }
+    },
+    oneditionend() {
+      queueMicrotask(syncSelection);
+    },
+  });
+  ws.colgroupContainer.firstChild.width = 45;
+  for (const [y, h] of Object.entries(s.heights)) ws.rows[y].element.style.height = h + 'px';
+  ws.content.style.boxShadow = 'none';
+  ws.content.style.zoom = zoom + '%';
+  filter = false;
+  ws.table.ariaLabel = s.name;
+  ws.table.classList.toggle('weekly', !!book.week);
+  if (book.week) {
+    ws.records.forEach((row, y) =>
+      row.forEach(({ element }, x) => {
+        if (isHeader(book, x, y)) element.classList.add('readonly');
+      }),
+    );
+  }
+  $('title').value = book.title;
+  resizeTitle();
+  $('document-actions').querySelector('[data-do=star]').classList.toggle('starred', !!book.star);
+  refreshTabs();
+  paint();
+  refreshing = false;
+  select(sel);
+  ws.content.scrollLeft = left;
+  ws.content.scrollTop = top;
+}
+function resizeTitle() {
+  $('measure').textContent = $('title').value || '제목 없음';
+  $('title').style.width = $('measure').offsetWidth + 4 + 'px';
+}
+function apply(label, fn) {
+  change(label, () =>
+    each(sel, (k, x, y) => {
+      if (!isHeader(book, x, y)) setCell(sheet(), k, fn({ ...sheet().cells[k] }, k));
+    }),
+  );
+}
+const toggle = (prop) => {
+  const next = !cell()[prop];
+  apply('서식 변경', (c) => ({ ...c, [prop]: next }));
+};
+const style = (prop, value) => apply('서식 변경', (c) => ({ ...c, [prop]: value }));
+function source() {
+  const cells = {},
+    merges = {};
+  each(sel, (k) => {
+    if (sheet().cells[k]) cells[k] = sheet().cells[k];
+    if (sheet().merges[k]) merges[k] = sheet().merges[k];
+  });
+  const values = {};
+  each(sel, (k, x, y) => {
+    if (cells[k]?.v) values[k] = { v: String(read(sheet(), x, y) ?? '') };
+  });
+  return structuredClone({
+    text: asTSV(sheet(), sel),
+    values: asTSV({ cells: values }, sel),
+    cells,
+    merges,
+    x: sel[0],
+    y: sel[1],
+  });
+}
+function copy(cut = false, event) {
+  if (cut && isHeader(book, ...sel)) return notice('시간과 공간 이름은 고정되어 있습니다.');
+  const value = source();
+  const startSheet = sheet(),
+    selection = sel.join();
+  const done = () => {
+    clip = value;
+    if (cut && (startSheet !== sheet() || selection !== sel.join()))
+      return notice('선택이 변경되어 복사만 했습니다.');
+    if (cut)
+      change('잘라내기', () =>
+        each(sel, (k) => {
+          delete sheet().cells[k];
+          delete sheet().merges[k];
+        }),
+      );
+    else notice('복사했습니다.');
+  };
+  if (event) {
+    event.clipboardData.setData('text/plain', value.text);
+    event.preventDefault();
+    done();
+  } else if (navigator.clipboard?.writeText)
+    navigator.clipboard
+      .writeText(value.text)
+      .then(done)
+      .catch(() => notice('복사 단축키를 사용하세요. ' + meta + 'C'));
+  else notice('복사 단축키를 사용하세요. ' + meta + 'C');
+}
+function insertText(text, valuesOnly = false) {
+  if (isHeader(book, ...sel)) return notice('시간표의 빈칸에서 붙여넣으세요.');
+  const s = sheet();
+  if (valuesOnly && clip?.text === text) text = clip.values;
+  change('붙여넣기', () => paste(s, sel, text, !valuesOnly && clip?.text === text ? clip : null));
+}
+function refreshTabs() {
+  if (platform) return renderDates(month, week, book, saved);
+  const tabs = $('tabs');
+  tabs.replaceChildren();
+  book.sheets.forEach((s, i) => {
+    const b = btn('tab:' + i, s.name);
+    b.classList.toggle('active', i === book.index);
+    b.append(el('i'));
+    b.ondblclick = () => run('renameSheet');
+    b.oncontextmenu = (e) => {
+      e.preventDefault();
+      switchTab(i);
+      showList('tabMenu', $('tabs').children[i]);
+    };
+    tabs.append(b);
+  });
+  tabs.children[book.index].scrollIntoView({ inline: 'nearest', block: 'nearest' });
+}
+function switchTab(i) {
+  if (!book.sheets[i]) return;
+  book.index = i;
+  filter = false;
+  persist();
+  render(true);
+}
+function unique(name) {
+  let n = name,
+    i = 1;
+  while (book.sheets.some((s) => s.name === n)) n = name.slice(0, 26) + ' ' + ++i;
+  return n;
+}
+function addSheet(page) {
+  change('시트 추가', () => {
+    page.name = unique(page.name);
+    book.sheets.splice(++book.index, 0, page);
+    sel = [0, 0, 0, 0];
+  });
+  ws.content.scrollTo(0, 0);
+}
+function menuClose() {
+  popup.hidden = true;
+  document.querySelectorAll('.open').forEach((b) => b.classList.remove('open'));
+}
+function show(anchor, cls = 'menu') {
+  const rect = anchor.getBoundingClientRect ? anchor.getBoundingClientRect() : anchor;
+  popup.className = cls;
+  popup.hidden = false;
+  popup.style.top = '0';
+  popup.style.left = '0';
+  popup.style.left = Math.max(4, Math.min(rect.left, innerWidth - popup.offsetWidth - 6)) + 'px';
+  popup.style.top =
+    (rect.bottom + popup.offsetHeight > innerHeight - 5
+      ? Math.max(5, rect.top - popup.offsetHeight)
+      : rect.bottom + 2) + 'px';
+  anchor.classList?.add('open');
+}
+function showList(name, anchor) {
+  const items = typeof lists[name] === 'function' ? lists[name]() : lists[name];
+  popup.replaceChildren();
+  for (const item of items) {
+    if (!item) {
+      popup.append(el('hr'));
+      continue;
+    }
+    const [action, title, ic, shortcut] = item;
+    const b = btn(action, title);
+    if (ic) b.prepend(document.createRange().createContextualFragment(svg(ic)));
+    if (shortcut) b.append(el('small', shortcut));
+    popup.append(b);
+  }
+  show(
+    anchor,
+    ['fonts', 'sizes', 'zooms', 'horizontal', 'vertical', 'borders', 'number', 'joins'].includes(name)
+      ? 'compact'
+      : 'menu',
+  );
+}
+function modal(title, text = '') {
+  menuClose();
+  $('dialog-title').replaceChildren(el('span', title), icon('dismiss', '닫기', 'close'));
+  body.replaceChildren(document.createTextNode(text));
+  if (!dialog.open) dialog.showModal();
+}
+function ask(title, fields, submit, ok = '확인', lead = '') {
+  modal(title, lead);
+  const form = el('form');
+  const inputs = fields.map(([name, value, area]) => {
+    const f = el(area ? 'textarea' : 'input');
+    f.placeholder = name;
+    f.ariaLabel = name;
+    f.value = value;
+    if (area) f.rows = 4;
+    form.append(f);
+    return f;
+  });
+  const actions = el('div');
+  actions.className = 'actions';
+  const cancel = btn('dismiss', '취소');
+  cancel.type = 'button';
+  const confirm = el('button', ok);
+  confirm.className = 'primary';
+  confirm.type = 'submit';
+  actions.append(cancel, confirm);
+  form.append(actions);
+  body.append(form);
+  form.onsubmit = (e) => {
+    e.preventDefault();
+    dialog.close();
+    try {
+      submit(...inputs.map((f) => f.value));
+    } catch (error) {
+      notice(error.message);
+    }
+  };
+  inputs[0]?.focus();
+  inputs[0]?.select();
+}
+function swatches(prop, anchor) {
+  const colors = (
+    '000000 434343 666666 999999 b7b7b7 cccccc d9d9d9 efefef f3f3f3 ffffff ' +
+    '980000 ff0000 ff9900 ffff00 00ff00 00ffff 4a86e8 0000ff 9900ff ff00ff ' +
+    'e6b8af f4cccc fce5cd fff2cc d9ead3 d0e0e3 c9daf8 cfe2f3 d9d2e9 ead1dc ' +
+    'dd7e6b ea9999 f9cb9c ffe599 b6d7a8 a2c4c9 a4c2f4 9fc5e8 b4a7d6 d5a6bd ' +
+    'cc4125 e06666 f6b26b ffd966 93c47d 76a5af 6d9eeb 6fa8dc 8e7cc3 c27ba0 ' +
+    'a61c00 cc0000 e69138 f1c232 6aa84f 45818e 3c78d8 3d85c6 674ea7 a64d79 ' +
+    '85200c 990000 b45f06 bf9000 38761d 134f5c 1155cc 0b5394 351c75 741b47 ' +
+    '5b0f00 660000 783f04 7f6000 274e13 0c343d 1c4587 073763 20124d 4c1130 ' +
+    'ffe6dd ffb7d5 ffcc00 0066cc'
+  ).split(' ');
+  const group = el('div');
+  group.className = 'swatches';
+  colors.forEach((value) => {
+    const b = btn(prop + ':#' + value, '#' + value);
+    b.replaceChildren();
+    b.style.backgroundColor = '#' + value;
+    group.append(b);
+  });
+  const label = el('label', '맞춤');
+  label.className = 'custom';
+  const picker = el('input');
+  picker.type = 'color';
+  picker.value = cell()[prop] || '#ffffff';
+  picker.onchange = () => {
+    menuClose();
+    style(prop, picker.value);
+  };
+  label.append(picker);
+  popup.replaceChildren(btn(prop + ':', '재설정'), group, label);
+  show(anchor, 'palette');
+}
+
+const buttons = {};
+const menus = ['파일', '수정', '보기', '삽입', '서식', '데이터', '도구', '확장 프로그램', '도움말'];
+const lists = {
+  파일: [
+    ['new', '새 스프레드시트', 'note_add'],
+    ['open', '열기 (.xlsx)', 'folder_open', meta + 'O'],
+    ['download', '다운로드 (.xlsx)', 'file_download'],
+    null,
+    ['rename', '이름 바꾸기', 'drive_file_move'],
+    ['save', '이 기기에 저장', 'cloud_done', meta + 'S'],
+    ['print', '인쇄', 'print', meta + 'P'],
+  ],
+  수정: [
+    ['undo', '실행취소', 'undo', meta + 'Z'],
+    ['redo', '재실행', 'redo', meta + 'Y'],
+    null,
+    ['cut', '잘라내기', 'content_cut', meta + 'X'],
+    ['copy', '복사', 'content_copy', meta + 'C'],
+    ['paste', '붙여넣기', 'content_paste', meta + 'V'],
+    ['pasteValues', '값만 붙여넣기', 'content_paste_go', meta + 'Shift+V'],
+    null,
+    ['clear', '값 삭제', 'delete_outline', 'Delete'],
+    ['reset', '모두 지우기', 'format_clear'],
+    null,
+    ['replace', '찾기 및 바꾸기', 'find_replace', meta + 'Shift+H'],
+  ],
+  보기: [
+    ['grid', '눈금선 전환', 'grid_on'],
+    ['formulaBar', '수식 입력줄 전환', 'functions'],
+    ['collapse', '메뉴 숨기기 / 표시', 'keyboard_arrow_up'],
+    ['full', '전체 화면', 'fullscreen'],
+  ],
+  삽입: [
+    ['row', '위에 행 1개 삽입', 'table_rows'],
+    ['column', '왼쪽에 열 1개 삽입', 'view_column'],
+    ['add', '시트', 'add_box'],
+    null,
+    ['link', '링크 삽입', 'insert_link'],
+    ['note', '메모 삽입', 'add_comment'],
+    ['sum', '합계 함수', 'functions'],
+  ],
+  서식: [
+    ['bold', '굵게', 'format_bold', meta + 'B'],
+    ['italic', '기울임꼴', 'format_italic', meta + 'I'],
+    ['underline', '밑줄', 'format_underlined', meta + 'U'],
+    ['strike', '취소선', 'strikethrough_s'],
+    null,
+    ['fill', '채우기 색상', 'format_color_fill'],
+    ['join', '셀 병합 / 해제', 'merge_type'],
+    ['wrap', '텍스트 줄바꿈', 'wrap_text'],
+    ['formatClear', '서식 지우기', 'format_clear'],
+  ],
+  데이터: [
+    ['ascending', '범위 정렬 (A → Z)', 'sort_by_alpha'],
+    ['descending', '범위 정렬 (Z → A)', 'sort_by_alpha'],
+    ['filter', '선택한 열 필터', 'filter_alt'],
+    ['trim', '공백 삭제', 'format_clear'],
+  ],
+  도구: [
+    ['search', '시트에서 찾기', 'search', meta + 'F'],
+    ['replace', '찾기 및 바꾸기', 'find_replace'],
+    ['goto', '범위로 이동', 'grid_on'],
+    ['notes', '메모 목록', 'comment'],
+  ],
+  '확장 프로그램': [
+    ['template', '유스나루 월별 시간표 추가', 'table_chart'],
+    ['example', '예시 시간표 추가', 'note_add'],
+    ['preview', '예약 시스템에서 미리보기', 'visibility'],
+  ],
+  도움말: [
+    ['shortcut', '단축키 안내', 'keyboard'],
+    ['info', 'Open Schedule v2 정보', 'help_outline'],
+  ],
+  tabMenu: [
+    ['renameSheet', '이름 바꾸기'],
+    ['dup', '복제'],
+    ['leftTab', '왼쪽으로 이동'],
+    ['rightTab', '오른쪽으로 이동'],
+    null,
+    ['deleteSheet', '삭제'],
+  ],
+  allTabs: () => book.sheets.map((s, i) => ['tab:' + i, s.name, i === book.index ? 'check' : 'table_chart']),
+  fonts: fonts.map((f) => ['font:' + f, f]),
+  sizes: [6, 7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48].map((n) => ['size:' + n, String(n)]),
+  zooms: [50, 75, 90, 100, 110, 125, 150, 200].map((n) => ['zoom:' + n, n + '%']),
+  number: [
+    ['num:', '자동'],
+    ['num:plain', '숫자'],
+    ['won', '통화'],
+    ['percent', '백분율'],
+  ],
+  borders: [
+    ['border:all', '모든 테두리', 'border_all'],
+    ['border:bottom', '아래쪽 테두리', 'vertical_align_bottom'],
+    ['border:', '테두리 지우기', 'border_clear'],
+  ],
+  joins: [
+    ['merge', '셀 병합'],
+    ['unmerge', '병합 해제'],
+  ],
+  horizontal: [
+    ['align:left', '왼쪽', 'format_align_left'],
+    ['align:center', '가운데', 'format_align_center'],
+    ['align:right', '오른쪽', 'format_align_right'],
+  ],
+  vertical: [
+    ['vertical:top', '위쪽', 'vertical_align_top'],
+    ['vertical:middle', '가운데', 'vertical_align_center'],
+    ['vertical:bottom', '아래쪽', 'vertical_align_bottom'],
+  ],
+  functions: ['SUM', 'AVERAGE', 'COUNT', 'MAX', 'MIN'].map((f) => ['func:' + f, f, 'functions']),
+  context: [
+    ['cut', '잘라내기', 'content_cut', meta + 'X'],
+    ['copy', '복사', 'content_copy', meta + 'C'],
+    ['paste', '붙여넣기', 'content_paste', meta + 'V'],
+    null,
+    ['row', '위에 행 삽입', 'table_rows'],
+    ['column', '왼쪽에 열 삽입', 'view_column'],
+    ['delRow', '행 삭제', 'delete_outline'],
+    ['delCol', '열 삭제', 'delete_outline'],
+    null,
+    ['join', '셀 병합 / 해제', 'merge_type'],
+    ['note', '메모 삽입', 'add_comment'],
+    ['clear', '값 삭제', 'delete_outline'],
+  ],
+};
+function initTools() {
+  menus.forEach((name) => $('menu').append(btn(name, name)));
+  $('document-actions').append(
+    btn('info', '로컬', null, 'local'),
+    icon('star', '별표 표시', 'star_border'),
+    icon('open', '파일 열기', 'drive_file_move'),
+    icon('save', '저장 상태', 'cloud_done'),
+  );
+  $('user').append(
+    icon('history', '이번 세션의 변경 내역', 'history'),
+    icon('notes', '메모 열기', 'comment'),
+    drop('meet', '화상 회의 열기', 'videocam'),
+    btn('share', '공유', svg('lock') + '공유<span><i></i></span>', 'share'),
+    btn('info', '관리자 · 로컬 편집기', '관', 'profile'),
+  );
+  let parts = [
+    tool('commands', '메뉴 검색', 'search'),
+    tool('undo', '실행취소', 'undo'),
+    tool('redo', '재실행', 'redo'),
+    tool('print', '인쇄', 'print'),
+    tool('brush', '서식 복사', 'format_paint'),
+    btn('zooms', '확대/축소', '100%<i></i>'),
+    sep(),
+    btn('won', '통화 형식', '₩', 'small'),
+    btn('percent', '백분율 형식', '%', 'small'),
+    btn('less', '소수 자릿수 줄이기', '.0<sub>←</sub>', 'small'),
+    btn('plus', '소수 자릿수 늘리기', '.00<sub>→</sub>', 'small'),
+    btn('number', '표시 형식 더보기', '123', 'small'),
+    sep(),
+    btn('fonts', '글꼴', 'Arial<i></i>'),
+    sep(),
+    icon('smaller', '글꼴 크기 줄이기', 'remove', 'near'),
+    btn('sizes', '글꼴 크기', '10', 'size'),
+    icon('larger', '글꼴 크기 늘리기', 'add', 'near'),
+    sep(),
+    tool('bold', '굵게', 'format_bold'),
+    tool('italic', '기울임꼴', 'format_italic'),
+    tool('strike', '취소선', 'strikethrough_s'),
+    btn('color', '텍스트 색상', '<span class="ink">' + svg('format_color_text') + '</span>'),
+    sep(),
+    btn('fill', '채우기 색상', '<span class="ink">' + svg('format_color_fill') + '</span>'),
+    tool('borders', '테두리', 'border_all'),
+    drop('join', '셀 병합 / 해제', 'merge_type'),
+    sep(),
+    drop('horizontal', '가로 정렬', 'format_align_left'),
+    drop('vertical', '세로 정렬', 'vertical_align_bottom'),
+    drop('wrap', '텍스트 줄바꿈', 'wrap_text'),
+    drop('rotate', '텍스트 회전', 'text_rotation_none'),
+    sep(),
+    tool('link', '링크 삽입', 'insert_link'),
+    tool('note', '메모 삽입', 'add_comment'),
+    tool('filter', '필터', 'filter_alt'),
+    tool('functions', '함수', 'functions'),
+    tool('underline', '밑줄', 'format_underlined'),
+    tool('formatClear', '서식 지우기', 'format_clear'),
+  ];
+  if (platform) {
+    const actions = Object.fromEntries(
+      Object.values(lists)
+        .filter(Array.isArray)
+        .flat()
+        .filter(Boolean)
+        .map((a) => [a[0], a]),
+    );
+    lists['파일'] = platformMenus.file.map((id) => actions[id]);
+    if (embedded) lists['파일'].unshift(['fromAdmin', '기존 주간 예약 불러오기', 'table_chart']);
+    lists.context = platformMenus.context.map((id) => actions[id]);
+    parts.forEach((b) => {
+      if (b.dataset.do) buttons[b.dataset.do] = b;
+    });
+    parts = platformTools.map((id) =>
+      id === '|'
+        ? sep()
+        : id === 'search'
+          ? tool('search', '찾기', 'search')
+          : parts.find((p) => p.dataset.do === id),
+    );
+  }
+  parts.forEach((b) => {
+    if (b.dataset.do) buttons[b.dataset.do] = b;
+  });
+  $('collapse').append(icon('collapse', '메뉴 숨기기 / 표시', 'keyboard_arrow_up'));
+  $('more').append(icon('more', '더보기', 'more_vert'));
+  if (!platform)
+    $('tab-actions').append(icon('add', '시트 추가', 'add'), icon('allTabs', '모든 시트', 'menu'));
+  if (!platform)
+    $('tab-scroll').append(
+      icon('scrollLeft', '시트 왼쪽으로 스크롤', 'keyboard_arrow_left'),
+      icon('scrollRight', '시트 오른쪽으로 스크롤', 'keyboard_arrow_right'),
+    );
+  if (!platform) $('side-toggle').append(icon('panel', '측면 패널 표시', 'keyboard_arrow_left'));
+  function fit() {
+    const ribbon = $('ribbon');
+    ribbon.replaceChildren(...parts);
+    $('more').hidden = false;
+    let edge = $('tools').clientWidth - (platform ? 61 : 124);
+
+    const start = ribbon.getBoundingClientRect().left;
+    let overflow = false;
+    lists.more = [];
+    for (const p of parts) {
+      if (p.getBoundingClientRect().right - start > edge) overflow = true;
+      if (overflow) {
+        if (p.dataset.do) lists.more.push([p.dataset.do, p.title]);
+        p.remove();
+      }
+    }
+    while (ribbon.lastChild?.classList.contains('sep')) ribbon.lastChild.remove();
+    if (platform) {
+      const extras = {
+        replace: ['replace', '찾기 및 바꾸기', 'find_replace'],
+        shortcut: ['shortcut', '단축키 안내', 'keyboard'],
+        info: ['info', '편집기 정보', 'help_outline'],
+      };
+      lists.more.push(null, ...platformMenus.more.map((id) => extras[id]));
+    }
+    $('more').hidden = !lists.more.length;
+  }
+  fit();
+  new ResizeObserver(fit).observe($('tools'));
+}
+function panel(mode) {
+  const p = $('panel');
+  if (p.dataset.mode === mode && !p.hidden) {
+    p.hidden = true;
+    return;
+  }
+  p.dataset.mode = mode;
+  p.hidden = false;
+  const titles = { history: '변경 내역 · 현재 세션', notes: '메모', panel: '시트 및 시간표' };
+  p.replaceChildren(el('h3', titles[mode]));
+  const close = btn('hidePanel', '닫기');
+  p.prepend(close);
+  if (mode === 'history') {
+    back
+      .slice()
+      .reverse()
+      .forEach((h, i) => p.append(btn('restore:' + i, h.time.toLocaleTimeString('ko-KR') + ' · ' + h.label)));
+    if (!back.length) p.append(el('p', '아직 수정한 내용이 없습니다.'));
+    else p.append(el('p', '항목을 선택하면 해당 변경 직전으로 복원할 수 있습니다.'));
+  }
+  if (mode === 'notes') {
+    for (const [k, c] of Object.entries(sheet().cells))
+      if (c.note) p.append(btn('go:' + k, k + '  ' + c.note));
+    if (p.children.length === 2) p.append(el('p', '이 시트에 메모가 없습니다.'));
+  }
+  if (mode === 'panel')
+    for (const [id, t] of [...lists['확장 프로그램'], ...lists.allTabs()]) p.append(btn(id, t));
+}
+function showPreview() {
+  if (book.week) {
+    const items = weekPreview(book, read);
+    modal(
+      '예약 미리보기',
+      items.length
+        ? book.title +
+            ' · 일정 ' +
+            items.length +
+            '건\n편집 중인 30분 단위 초안입니다. 취소선이 있는 일정은 제외됩니다. 운영 예약에는 반영되지 않습니다.'
+        : '선택한 주에 미리 볼 일정이 없습니다.',
+    );
+    if (!items.length) return;
+    const t = el('table');
+    for (const [i, fields] of [['날짜', '시간', '공간', '일정'], ...items].entries()) {
+      const row = el('tr');
+      fields.forEach((v) => row.append(el(i ? 'td' : 'th', v)));
+      t.append(row);
+    }
+    body.append(t);
+    return;
+  }
+  const data = preview(sheet(), read);
+  const entries = [
+    ...data.commonSchedules,
+    ...data.weekendRegular,
+    ...data.datedReservations,
+    ...data.deptManagedSlots,
+  ];
+  modal(
+    '예약 시스템 미리보기',
+    entries.length
+      ? '현재 시트를 기존 예약 시스템의 1시간 단위로 해석했습니다. 운영 데이터는 변경되지 않습니다.\n정규 ' +
+          (data.commonSchedules.length + data.weekendRegular.length) +
+          '건 · 날짜 지정 ' +
+          data.datedReservations.length +
+          '칸 · 부서 관리 ' +
+          data.deptManagedSlots.length +
+          '건'
+      : '인식된 일정이 없습니다. 확장 프로그램에서 월별 시간표를 추가한 뒤 공간과 시간에 맞춰 입력하세요.',
+  );
+  if (!entries.length) return;
+  const table = el('table'),
+    head = el('tr');
+  table.append(head);
+  for (const h of ['요일 / 날짜', '시간', '공간', '일정', '부서']) head.append(el('th', h));
+  for (const d of entries) {
+    const row = el('tr');
+    const day = { mon: '월', tue: '화', wed: '수', thu: '목', fri: '금', sat: '토', sun: '일' }[d.dayId];
+    for (const t of [
+      d.dateIso || day,
+      d.endHour ? d.startHour + ' – ' + d.endHour : d.hour,
+      d.room,
+      d.teamName,
+      d.department,
+    ])
+      row.append(el('td', t || ''));
+    if (d.strikethrough) row.style.textDecoration = 'line-through';
+    table.append(row);
+  }
+  body.append(table);
+}
+function structure(name) {
+  const s = sheet(),
+    axis = name === 'row' || name === 'delRow' ? 1 : 0,
+    dim = axis ? 'rows' : 'cols',
+    size = axis ? 'heights' : 'widths';
+  const pos = sel[axis],
+    remove = name.startsWith('del'),
+    count = remove ? sel[axis + 2] - pos + 1 : 1;
+  const delta = remove ? -count : 1;
+  if (s[dim] + delta < 1 || (s[dim] + delta) * (axis ? s.cols : s.rows) > MAX_CELLS)
+    throw Error('시트 크기 제한을 확인하세요.');
+  if (book.sheets.some((p) => Object.values(p.cells).some((c) => c.v?.startsWith('='))))
+    throw Error('수식의 참조가 바뀔 수 있어 행·열 구조 변경이 제한됩니다.');
+  const mapIndex = (i) => (i < pos ? i : remove && i < pos + count ? null : i + delta);
+  for (const [key, span] of Object.entries(s.merges)) {
+    const range = bounds(key, span);
+    if (
+      (range[axis] < pos && range[axis + 2] >= pos) ||
+      (remove && range[axis] < pos + count && range[axis + 2] >= pos + count)
+    )
+      throw Error('걸쳐 있는 셀의 병합을 먼저 해제하세요.');
+  }
+  change(remove ? '행 또는 열 삭제' : '행 또는 열 삽입', () => {
+    for (const field of ['cells', 'merges', size]) {
+      const result = {};
+      for (const [key, val] of Object.entries(s[field])) {
+        if (field === size) {
+          const to = mapIndex(+key);
+          if (to != null) result[to] = val;
+          continue;
+        }
+        const p = coords(key);
+        p[axis] = mapIndex(p[axis]);
+        if (p[axis] != null) result[addr(...p)] = val;
+      }
+      s[field] = result;
+    }
+    s[dim] += delta;
+  });
+}
+function search(replace = false) {
+  const find = (term) => {
+    if (!term) return;
+    query = term;
+    const hits = Object.keys(sheet().cells).filter((k) =>
+      sheet().cells[k].v?.toLowerCase().includes(query.toLowerCase()),
+    );
+    if (!hits.length) return notice('검색 결과가 없습니다.');
+    go(hits[(hits.indexOf(first()) + 1) % hits.length]);
+    notice(hits.length + '개 찾음 · ' + meta + 'G로 다음 항목');
+  };
+  if (!replace) return ask('시트에서 찾기', [['검색어', query]], find, '찾기');
+  ask(
+    '찾기 및 바꾸기',
+    [
+      ['찾기', query],
+      ['바꿀 내용', ''],
+    ],
+    (term, to) => {
+      if (term)
+        change('모두 바꾸기', () => {
+          for (const [k, c] of Object.entries(sheet().cells))
+            if (c.v && !isHeader(book, ...coords(k)))
+              setCell(sheet(), k, { ...c, v: c.v.replaceAll(term, () => to) });
+        });
+    },
+    '모두 바꾸기',
+  );
+}
+function openCommandMenu() {
+  modal('메뉴 검색');
+  const field = el('input');
+  field.placeholder = '메뉴 검색';
+  body.append(field);
+  const group = el('div');
+  body.append(group);
+  field.oninput = () => {
+    group.replaceChildren();
+    for (const [id, title] of menus.flatMap((n) => lists[n]).filter(Boolean)) {
+      if (title.includes(field.value)) group.append(btn(id, title, null, 'line'));
+    }
+  };
+  field.oninput();
+  field.focus();
+}
+function sortRows(desc) {
+  const [x, y, r, b] = sel;
+  if (b === y || mergeKeys(sheet(), sel).length) throw Error('병합되지 않은 두 행 이상의 범위를 선택하세요.');
+  const s = sheet(),
+    old = structuredClone(s.cells);
+  const rows = Array.from({ length: b - y + 1 }, (_, i) => y + i).sort(
+    (a, b) =>
+      (old[addr(x, a)]?.v || '').localeCompare(old[addr(x, b)]?.v || '', 'ko', { numeric: true }) *
+      (desc ? -1 : 1),
+  );
+  change('정렬', () => each(sel, (k, i, j) => setCell(s, k, old[addr(i, rows[j - y])] || {})));
+}
+async function download() {
+  const buffer = await exportFile(book, ExcelJS, read);
+  const a = el('a');
+  a.download = book.title + '.xlsx';
+  a.href = URL.createObjectURL(
+    new Blob([buffer], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }),
+  );
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+function visitWeek(id, day = 0) {
+  if (week !== id || !book.week) {
+    if (!saved && !confirm('현재 초안이 저장되지 않았습니다. 다른 주차로 이동하시겠습니까?')) return;
+    let loaded;
+    try {
+      loaded = JSON.parse(localStorage.getItem(prefix + id));
+    } catch {}
+    week = id;
+    book = loaded || initialWeek(id);
+    brush = null;
+    back.length = 0;
+    forward.length = 0;
+  }
+  book.index = day;
+  sel = [1, 1, 1, 1];
+  persist();
+  render(true);
+  document.body.classList.remove('show-dates');
+}
+function visitMonth(date) {
+  month = new Date(date.getFullYear(), date.getMonth(), 1);
+  const weeks = monthWeeks(month);
+  const row =
+    weeks.find((w) => w.id === getWeekId(new Date())) ||
+    weeks.find((w) => weekDays(w.id)[3].getMonth() === month.getMonth()) ||
+    weeks[0];
+  visitWeek(row.id);
+  if (innerWidth <= 930) document.body.classList.add('show-dates');
+}
+function run(id, anchor, tabMenu = false) {
+  const [action, value] = id.split(':');
+  const s = sheet(),
+    c = cell(),
+    [x, y, r, b] = sel;
+  if (Object.hasOwn(lists, id)) return showList(id, anchor);
+  if (['bold', 'italic', 'strike', 'underline', 'wrap', 'rotate'].includes(id)) return toggle(id);
+  if (['align', 'vertical', 'border', 'font', 'size', 'num'].includes(action))
+    return style(action === 'num' ? 'number' : action, action === 'size' ? +value : value);
+  if (action === 'fill' || action === 'color')
+    return value === undefined ? swatches(action, anchor) : style(action, value);
+  if (['delRow', 'delCol', 'row', 'column'].includes(id)) return structure(id);
+  switch (action) {
+    case 'backToAdmin':
+      return parent.postMessage({ type: 'schedule-editor:close' }, location.origin);
+    case 'fromAdmin':
+      return parent.postMessage({ type: 'schedule-editor:read', week }, location.origin);
+    case 'dates':
+      return document.body.classList.toggle('show-dates');
+    case 'hideDates':
+      return document.body.classList.remove('show-dates');
+    case 'today':
+      month = new Date();
+      return visitWeek(getWeekId(month), (month.getDay() + 6) % 7);
+    case 'monthBack':
+    case 'monthNext':
+      return visitMonth(new Date(month.getFullYear(), month.getMonth() + (id === 'monthBack' ? -1 : 1), 1));
+    case 'date':
+      month = new Date(+value);
+      return visitWeek(getWeekId(month), (month.getDay() + 6) % 7);
+    case 'week':
+      return visitWeek(value);
+    case 'new':
+      return ask(
+        '새 스프레드시트',
+        [],
+        () =>
+          change('새 문서', () => {
+            book = create();
+            sel = [0, 0, 0, 0];
+          }),
+        '새로 만들기',
+        '이 기기의 문서가 빈 문서로 바뀝니다. 보관하려면 먼저 다운로드하세요.',
+      );
+    case 'open':
+      return $('open').click();
+    case 'download':
+      return download().catch((e) => notice(e.message));
+    case 'save':
+      persist();
+      return notice(
+        saved
+          ? '현재 브라우저에 저장했습니다. 구글 드라이브에는 전송되지 않습니다.'
+          : '파일로 다운로드하세요.',
+      );
+    case 'print':
+      return window.print();
+    case 'rename':
+      $('title').focus();
+      return $('title').select();
+    case 'star':
+      return change('별표 표시', () => (book.star = !book.star));
+    case 'meet':
+      return window.open('https://meet.google.com/', '_blank', 'noopener,noreferrer');
+    case 'share':
+      modal('공유', '이 문서는 이 기기에만 저장됩니다. 사본을 다운로드해 공유할 수 있습니다.');
+      body.append(el('br'), btn('download', 'Excel 파일 다운로드'));
+      return;
+    case 'info':
+      return modal(
+        'Open Schedule v2',
+        '유스나루 관리자용 로컬 편집기입니다. 변경사항은 이 브라우저에 저장되며 Google 계정, 드라이브, 운영 예약 시스템과 연결되지 않습니다.\n\n파일 메뉴에서 .xlsx 사본을 내려받을 수 있습니다. 지원하지 않는 서식과 수식이 있을 수 있으니 원본은 따로 보관하세요.\n\nJspreadsheet CE · jSuites · fast-formula-parser · ExcelJS · Material Icons · Roboto',
+      );
+    case 'shortcut':
+      return modal(
+        '단축키 안내',
+        '더블클릭 또는 F2　셀 수정\nEnter / Tab　아래 / 오른쪽 이동\nShift + 방향키　범위 선택\n' +
+          meta +
+          'C / X / V　복사 / 잘라내기 / 붙여넣기\n' +
+          meta +
+          'Z / Y　실행취소 / 재실행\n' +
+          meta +
+          'B / I / U　굵게 / 기울임꼴 / 밑줄\n' +
+          meta +
+          'F / G　찾기 / 다음 결과\n' +
+          meta +
+          'S　기기에 저장\n\n수식 예시　=SUM(A1:A5)',
+      );
+    case 'commands':
+      return openCommandMenu();
+    case 'undo':
+      return history();
+    case 'redo':
+      return history(true);
+    case 'clear':
+      return apply('값 삭제', (c) => ({ ...c, v: '' }));
+    case 'reset':
+      return apply('모두 지우기', () => ({}));
+    case 'formatClear':
+      return apply('서식 지우기', (c) => ({ v: c.v, note: c.note }));
+    case 'trim':
+      return apply('공백 삭제', (c) => ({ ...c, v: c.v?.trim() }));
+    case 'ascending':
+    case 'descending':
+      return sortRows(action === 'descending');
+    case 'filter':
+      if (filter) {
+        for (const row of ws.rows) row.element.style.display = '';
+        filter = false;
+        return;
+      }
+      return ask(
+        '열 필터 · ' + letter(x),
+        [['포함할 텍스트', '']],
+        (term) => {
+          if (!term) return;
+          ws.rows.forEach(
+            (row, j) =>
+              (row.element.style.display = String(read(s, x, j) ?? '').includes(term) ? '' : 'none'),
+          );
+          filter = true;
+          notice('필터를 다시 누르면 모든 행이 표시됩니다.');
+        },
+        '적용',
+      );
+    case 'copy':
+    case 'cut':
+      return copy(action === 'cut');
+    case 'paste':
+    case 'pasteValues':
+      if (!navigator.clipboard?.readText) return notice('붙여넣기 단축키를 사용하세요. ' + meta + 'V');
+      return navigator.clipboard
+        .readText()
+        .then((txt) => insertText(txt, id === 'pasteValues'))
+        .catch(() => notice('붙여넣기 단축키를 사용하세요. ' + meta + 'V'));
+    case 'join':
+    case 'merge':
+    case 'unmerge':
+      if (isHeader(book, x, y)) throw Error('시간과 공간 이름은 병합할 수 없습니다.');
+      return change('셀 병합 변경', () => {
+        const hits = mergeKeys(s, sel);
+        if (action === 'unmerge' || (action === 'join' && hits.length)) hits.forEach((k) => unmerge(s, k));
+        else merge(s, sel);
+      });
+    case 'brush': {
+      const { v, note, ...formatting } = c;
+      brush = brush ? null : formatting;
+      syncSelection();
+      if (brush) notice('서식을 적용할 셀을 선택하세요.');
+      return;
+    }
+    case 'larger':
+    case 'smaller':
+      return style(
+        'size',
+        Math.max(6, Math.min(96, (c.size || (book.week ? 10 : 11)) + (id === 'larger' ? 1 : -1))),
+      );
+    case 'less':
+    case 'plus':
+      return style(
+        'decimals',
+        Math.max(
+          0,
+          Math.min(10, (c.decimals ?? (c.v?.split('.')[1]?.length || 0)) + (id === 'plus' ? 1 : -1)),
+        ),
+      );
+    case 'won':
+    case 'percent':
+      return style('number', c.number === id ? '' : id);
+    case 'go':
+      return go(value);
+    case 'goto':
+      return ask('범위로 이동', [['셀 주소', address.value]], go, '이동');
+    case 'replace':
+    case 'search':
+      return search(id === 'replace');
+    case 'grid':
+      return grid.classList.toggle('no-lines');
+    case 'formulaBar':
+      $('formula').hidden = !$('formula').hidden;
+      return;
+    case 'collapse':
+      $('header').hidden = !$('header').hidden;
+      $('collapse').firstChild.innerHTML = svg(
+        $('header').hidden ? 'keyboard_arrow_down' : 'keyboard_arrow_up',
+      );
+      return;
+    case 'full':
+      return (
+        document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()
+      ).catch(() => notice('전체 화면을 사용할 수 없습니다.'));
+    case 'zoom':
+      zoom = +value;
+      buttons.zooms.firstChild.nodeValue = value + '%';
+      return render();
+    case 'note':
+      return ask('메모', [['메모', c.note || '', true]], (text) => style('note', text), '저장');
+    case 'link':
+      return ask(
+        '링크 삽입',
+        [
+          ['표시할 텍스트', c.v || ''],
+          ['웹 주소', c.link || 'https://'],
+        ],
+        (v, link) => {
+          if (!/^https?:\/\/\S+$/i.test(link)) throw Error('웹 주소를 확인하세요.');
+          apply('링크 삽입', (c) => ({ ...c, v: v || link, link, color: '#1155cc', underline: true }));
+        },
+        '적용',
+        '링크가 있는 셀에서 ' + meta + 'Enter를 누르면 열립니다.',
+      );
+    case 'sum':
+    case 'func': {
+      if (isHeader(book, x, y)) throw Error('일정 영역을 선택하세요.');
+      const multiple = x !== r || y !== b;
+      const target = multiple ? addr(x, b + 1) : first();
+      if ((b + 1 >= s.rows && multiple) || s.cells[target]?.v)
+        throw Error('결과를 표시할 빈 셀이 필요합니다.');
+      if (!multiple) {
+        input.focus();
+        input.value = '=' + (value || 'SUM') + '()';
+        input.setSelectionRange(input.value.length - 1, input.value.length - 1);
+        return;
+      }
+      return change('함수 삽입', () =>
+        setCell(s, target, { ...s.cells[target], v: '=' + (value || 'SUM') + '(' + address.value + ')' }),
+      );
+    }
+    case 'tab':
+      if (book.index !== +value) switchTab(+value);
+      if (!platform && tabMenu) showList('tabMenu', $('tabs').children[+value]);
+      return;
+    case 'add': {
+      let i = 1;
+      while (book.sheets.some((p) => p.name === '시트' + i)) i++;
+      return addSheet(blank('시트' + i));
+    }
+    case 'renameSheet':
+      return ask('시트 이름 바꾸기', [['이름', s.name]], (name) => {
+        if (
+          !name.trim() ||
+          name.length > 31 ||
+          /[\\/?*:[\]]/.test(name) ||
+          book.sheets.some((p) => p !== s && p.name.toLowerCase() === name.toLowerCase())
+        )
+          throw Error('다른 시트 이름을 입력하세요.');
+        change('시트 이름 변경', () => (s.name = name));
+      });
+    case 'dup':
+      return addSheet(structuredClone(s));
+    case 'deleteSheet':
+      if (book.sheets.length === 1) throw Error('마지막 시트는 삭제할 수 없습니다.');
+      return ask(
+        '시트를 삭제하시겠습니까?',
+        [],
+        () =>
+          change('시트 삭제', () => {
+            book.sheets.splice(book.index, 1);
+            book.index = Math.max(0, book.index - 1);
+          }),
+        '삭제',
+        s.name,
+      );
+    case 'leftTab':
+    case 'rightTab': {
+      const to = book.index + (id === 'leftTab' ? -1 : 1);
+      if (!book.sheets[to]) return notice('더 이상 이동할 수 없습니다.');
+      return change('시트 이동', () => {
+        book.sheets.splice(book.index, 1);
+        book.sheets.splice(to, 0, s);
+        book.index = to;
+      });
+    }
+    case 'scrollLeft':
+    case 'scrollRight':
+      return $('tabs').scrollBy({ left: id === 'scrollLeft' ? -280 : 280, behavior: 'smooth' });
+    case 'example':
+      return addSheet(timetable(monthName(), true));
+    case 'template':
+      return ask(
+        '월별 시간표 추가',
+        [['연월', monthName()]],
+        (name) => {
+          if (!/^\d{4}년 (?:[1-9]|1[012])월$/.test(name))
+            throw Error('예시와 같은 형식으로 입력하세요. ' + monthName());
+          addSheet(timetable(name));
+        },
+        '추가',
+        '23개 공간과 월요일부터 일요일까지 30분 간격의 시간표를 만듭니다.',
+      );
+    case 'preview':
+      return showPreview();
+    case 'notes':
+    case 'history':
+    case 'panel':
+      return panel(id);
+    case 'hidePanel':
+      $('panel').hidden = true;
+      return;
+    case 'restore':
+      return ask(
+        '이전 상태로 복원',
+        [],
+        () => {
+          const snapshot = back.at(-1 - value);
+          if (!snapshot) return;
+          change('변경 복원', () => (book = JSON.parse(snapshot.before)));
+          $('panel').hidden = true;
+        },
+        '복원',
+        '선택한 작업 직전의 문서로 되돌립니다.',
+      );
+    case 'dismiss':
+      return dialog.close();
+  }
+}
+function execute(...args) {
+  try {
+    run(...args);
+  } catch (err) {
+    notice(err.message);
+  }
+}
+function commitInput() {
+  const s = sheet(),
+    k = first(),
+    v = input.value;
+  if (isHeader(book, ...sel) || v === (s.cells[k]?.v || '')) return;
+  change('셀 입력', () => setCell(s, k, { ...s.cells[k], v }));
+}
+$('title').oninput = resizeTitle;
+$('title').onchange = () =>
+  change('문서 이름 변경', () => (book.title = $('title').value.trim() || '제목 없는 스프레드시트'), false);
+input.onblur = commitInput;
+address.onblur = syncSelection;
+$('open').onchange = async (e) => {
+  const file = e.target.files[0];
+  e.target.value = '';
+  if (!file) return;
+  try {
+    const loaded = await loadFile(file, ExcelJS, platform);
+    ask(
+      'Excel 파일 열기',
+      [],
+      () => {
+        if (platform && loaded.week) {
+          month = weekDays(loaded.week)[3];
+          visitWeek(loaded.week);
+          if (week !== loaded.week) return;
+        }
+        change('파일 열기', () => {
+          book = loaded;
+          sel = [0, 0, 0, 0];
+        });
+      },
+      '열기',
+      file.name +
+        ' · 시트 ' +
+        loaded.sheets.length +
+        '개\n해당 로컬 초안을 교체합니다. 일부 서식과 수식은 달라질 수 있습니다. 원본은 그대로 유지됩니다.',
+    );
+  } catch (error) {
+    notice('파일을 열 수 없습니다. ' + error.message);
+  }
+};
+dialog.onclose = () => {
+  if (!dialog.open) focusGrid();
+};
+document.addEventListener(
+  'mousedown',
+  (e) => {
+    if (!popup.contains(e.target) && !e.target.closest('button.open')) menuClose();
+    if (!grid.contains(e.target)) {
+      e.stopPropagation();
+      if (ws?.edition) ws.closeEditor(ws.edition[0], true);
+      if (e.target.closest('button') && !dialog.open) e.preventDefault();
+    }
+  },
+  true,
+);
+document.addEventListener('click', (e) => {
+  const b = e.target.closest('button[data-do]');
+  if (!b || b.disabled) return;
+  const opened = b.classList.contains('open');
+  const fromPopup = popup.contains(b);
+  const anchor = fromPopup ? b.getBoundingClientRect().toJSON() : b;
+  if (fromPopup) anchor.bottom = anchor.top;
+  menuClose();
+  if (opened) return;
+  if (dialog.open) dialog.close();
+  if (document.activeElement === input) input.blur();
+  if (!b.closest('#panel') && !['panel', 'history', 'notes'].includes(b.dataset.do)) $('panel').hidden = true;
+  if (b.dataset.do !== 'rename') focusGrid();
+  execute(b.dataset.do, anchor, e.target.tagName === 'I');
+});
+grid.addEventListener(
+  'contextmenu',
+  (e) => {
+    const td = e.target.closest('td[data-x][data-y]');
+    if (!td || ws.edition) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const x = +td.dataset.x,
+      y = +td.dataset.y;
+    if (x < sel[0] || x > sel[2] || y < sel[1] || y > sel[3]) select([x, y, x, y]);
+    showList('context', { left: e.clientX, top: e.clientY, bottom: e.clientY });
+  },
+  true,
+);
+grid.addEventListener('mouseup', () => {
+  if (!brush) return;
+  const format = brush;
+  brush = null;
+  setTimeout(() => apply('서식 붙여넣기', (c) => ({ ...format, v: c.v, note: c.note })), 0);
+});
+const outside = (e) =>
+  dialog.open || e.target.matches('textarea:not(.jss_textarea),input,select') || ws?.edition;
+for (const type of ['copy', 'cut', 'paste'])
+  document.addEventListener(
+    type,
+    (e) => {
+      if (outside(e)) {
+        e.stopPropagation();
+        return;
+      }
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (type === 'paste') {
+        insertText(e.clipboardData.getData('text/plain'), pasteOnly);
+        pasteOnly = false;
+      } else copy(type === 'cut', e);
+    },
+    true,
+  );
+document.addEventListener(
+  'keydown',
+  (e) => {
+    if (!ws) return;
+    const k = e.key.toLowerCase(),
+      cmd = e.ctrlKey || e.metaKey;
+    if (e.isComposing || (e.keyCode === 229 && ws.edition)) {
+      e.stopPropagation();
+      return;
+    }
+    if (dialog.open) {
+      e.stopPropagation();
+      return;
+    }
+    if ([input, address, $('title')].includes(e.target)) {
+      e.stopPropagation();
+      if (k === 'escape') {
+        e.preventDefault();
+        input.value = cell().v || '';
+        $('title').value = book.title;
+        focusGrid();
+      } else if (k === 'enter' && !e.altKey && !e.shiftKey) {
+        e.preventDefault();
+        const v = e.target.value;
+        focusGrid();
+        if (e.target === address) execute('go:' + v);
+      }
+      return;
+    }
+    if (ws.edition) {
+      if (cmd && ['c', 'v', 'x', 'a', 'z'].includes(k)) e.stopPropagation();
+      return;
+    }
+    if (k === 'escape' && document.body.classList.contains('show-dates')) {
+      execute('hideDates');
+      e.stopPropagation();
+      return;
+    }
+    if (!popup.hidden && k === 'escape') {
+      menuClose();
+      focusGrid();
+      e.stopPropagation();
+      return;
+    }
+    if (e.target.closest('button') && ['enter', ' '].includes(k)) {
+      e.stopPropagation();
+      return;
+    }
+    const shortcut = {
+      b: 'bold',
+      i: 'italic',
+      u: 'underline',
+      z: e.shiftKey ? 'redo' : 'undo',
+      y: 'redo',
+      s: 'save',
+      p: 'print',
+      f: 'search',
+      o: 'open',
+      h: e.shiftKey ? 'replace' : '',
+      g: 'next',
+      k: 'link',
+    };
+    if (platform) delete shortcut.k;
+    if (cmd && ['c', 'v', 'x'].includes(k)) {
+      pasteOnly = k === 'v' && e.shiftKey;
+      e.stopImmediatePropagation();
+      return;
+    }
+    if (cmd && k === 'enter' && cell().link) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      window.open(cell().link, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const action = cmd ? shortcut[k] : ['delete', 'backspace'].includes(k) ? 'clear' : null;
+    if (action) {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (action === 'next') {
+        const hits = Object.keys(sheet().cells).filter((k) =>
+          sheet().cells[k].v?.toLowerCase().includes(query.toLowerCase()),
+        );
+        if (hits.length && query) go(hits[(hits.indexOf(first()) + 1) % hits.length]);
+        else execute('search');
+      } else execute(action);
+    }
+  },
+  true,
+);
+window.addEventListener('pagehide', () => {
+  if (document.activeElement === input) input.blur();
+  if (ws?.edition) ws.closeEditor(ws.edition[0], true);
+});
+if (platform) {
+  $('month-picker').onchange = (e) => {
+    const [year, m] = e.target.value.split('-').map(Number);
+    if (year >= 1900 && year <= 9999 && m) visitMonth(new Date(year, m - 1, 1));
+  };
+  if (embedded)
+    window.addEventListener('message', (event) => {
+      const data = event.data;
+      if (
+        event.origin !== location.origin ||
+        event.source !== parent ||
+        data?.type !== 'schedule-editor:rows' ||
+        data.week !== week
+      )
+        return;
+      if (data.error) return notice(data.error);
+      if (!data.rows?.length) return notice('선택한 주에 불러올 예약이 없습니다.');
+      const id = week;
+      ask(
+        '기존 예약 불러오기',
+        [],
+        () => {
+          if (week !== id) return;
+          change('예약 사본 불러오기', () => {
+            book = fillFromReservations(id, data.rows);
+            sel = [1, 1, 1, 1];
+          });
+        },
+        '불러오기',
+        '등록된 예약 ' +
+          data.rows.length +
+          '칸으로 이 주의 로컬 초안을 교체합니다. 고정 일정과 외부 휴일은 포함되지 않습니다. 운영 데이터는 그대로 유지됩니다.',
+      );
+    });
+}
+initTools();
+persist();
+render(true);
